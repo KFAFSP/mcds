@@ -1,12 +1,28 @@
 [project]
 name = "mcds"
-version = "0.1.0"
 description = "Minecraft Server DataSet Utility"
+authors = [
+  { name="Karl F. A. Friebel", email="karl.friebel@friebelnet.de" },
+]
+version = "0.1.0"
 readme = "README.md"
 requires-python = ">=3.14"
+license = "ISC"
+license-files = ["LICENSE"]
 dependencies = [
     "pydantic>=2.12.5",
     "python-dateutil>=2.9.0.post0",
     "rich>=14.2.0",
     "typer>=0.21.1",
 ]
+
+[project.urls]
+Homepage = "https://github.com/kfafsp/mcds"
+Issues = "https://github.com/kfafsp/mcds/issues"
+
+[project.scripts]
+mcds = "mcds.cli:main"
+
+[build-system]
+requires = ["uv_build >= 0.9.26, <0.10.0"]
+build-backend = "uv_build"

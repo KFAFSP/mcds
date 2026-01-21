@@ -785,7 +785,3 @@ def _main(
         except Exception as e:
             stderr.print(Severity.Error, f"{e}")
             raise Exit(1)
-
-
-if __name__ == "__main__":
-    app()

@@ -15,5 +15,6 @@ app = typer.Typer(
 )
 app.add_typer(logs_app)
 
-if __name__ == "__main__":
+
+def main():
     app()
