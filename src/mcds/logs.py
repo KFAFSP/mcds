@@ -5,7 +5,7 @@ from enum import IntEnum, StrEnum
 import gzip
 import io
 from mcds.console import *
-from mcds.utils import find_instances
+from mcds.utils import find_instances, make_utc, TZ_UTC
 from pathlib import Path
 from pydantic import BaseModel
 import re
@@ -210,12 +210,33 @@ def amend_entry(entry: LogEntry, continuation: str) -> LogEntry:
     return entry.model_copy(update={"message": entry.message + "\n" + continuation})
 
 
+def entry_to_utc(entry: LogEntry, local_timezone: ZoneInfo) -> LogEntry:
+    """Converts a LogEntry's timestamp to UTC."""
+
+    return entry.model_copy(
+        update={"timestamp": make_utc(entry.timestamp, local_timezone)}
+    )
+
+
 class LogFormat(StrEnum):
     """Distinguishes the formats of Minecraft server logfiles."""
 
     V1 = "v1"
     V2 = "v2"
     JSON = "json"
+
+    @classmethod
+    def detect(cls, line: str) -> LogFormat | None:
+        """Detects the LogFormat from a line of text."""
+
+        if line[0].isdecimal():
+            return LogFormat.V1
+        elif line.startswith("["):
+            return LogFormat.V2
+        elif line.startswith("{"):
+            return LogFormat.JSON
+        else:
+            return None
 
 
 def parse_logfile(
@@ -245,6 +266,7 @@ def parse_logfile(
         return
 
     # Obtain the correct parser for the format.
+    format = format or LogFormat.detect(line)
     parser: Callable[[str], LogEntry | None]
     match format:
         case LogFormat.V1:
@@ -254,24 +276,13 @@ def parse_logfile(
         case LogFormat.JSON:
             parser = parse_json_entry
         case _:
-            # Detect the logfile format from the first line.
-            if line[0].isdecimal():
-                format = LogFormat.V1
-                parser = parse_v1_entry
-            elif line.startswith("["):
-                format = LogFormat.V2
-                parser = lambda line: parse_v2_entry(line, today)
-            elif line.startswith("{"):
-                format = LogFormat.JSON
-                parser = parse_json_entry
-            else:
-                yield Diagnostic(
-                    Location(file, line_index, 1),
-                    Severity.Error,
-                    "unable to detect format",
-                    context=line,
-                )
-                return
+            yield Diagnostic(
+                Location(file, line_index, 1),
+                Severity.Error,
+                "unable to detect format",
+                context=line,
+            )
+            return
 
     # Parse all lines in the logfile.
     last_entry: LogEntry | None = None
@@ -311,7 +322,6 @@ def parse_logfile(
 
 
 _GZIP_MAGIC = b"\x1f\x8b\x08"
-_TZ_UTC = ZoneInfo("UTC")
 _PIPE_PATH = Path("-")
 
 
@@ -435,14 +445,15 @@ def collect(
                         yield entry
                         continue
 
+                    if timezone is None:
+                        yield entry
+                        continue
+
                     # Convert from local time to UTC.
-                    yield entry.model_copy(
-                        update={
-                            "timestamp": entry.timestamp.replace(
-                                tzinfo=timezone
-                            ).astimezone(_TZ_UTC)
-                        }
-                    )
+                    try:
+                        yield entry_to_utc(entry, timezone)
+                    except:
+                        raise NotImplementedError()
 
 
 app = Typer()
@@ -472,97 +483,7 @@ def _parse_regex(s: str) -> re.Pattern:
         raise BadParameter(f"'{s!r}' is not a valid regular expression: {e}")
 
 
-def _make_utc(dt: datetime, local: ZoneInfo) -> datetime:
-    if dt.tzinfo is not None:
-        return dt.astimezone(_TZ_UTC)
-
-    try:
-        return dt.replace(tzinfo=local).astimezone(_TZ_UTC)
-    except Exception as e:
-        stderr.print(Severity.Error, f"unable to convert {dt} to UTC")
-        raise Exit(1)
-
-
-_Inputs = Annotated[
-    list[Path],
-    Argument(
-        allow_dash=True,
-        metavar="INPUT",
-        help="Input file or directory, or - for stdin.",
-        rich_help_panel="In- and Output",
-    ),
-]
-_Output = Annotated[
-    Path,
-    Option(
-        "--output",
-        "-o",
-        allow_dash=True,
-        metavar="OUTPUT",
-        help="Output file or directory, or - for stdout.",
-        rich_help_panel="In- and Output",
-    ),
-]
-_Encoding = Annotated[
-    str,
-    Option(
-        "--encoding",
-        metavar="ENCODING",
-        callback=_is_encoding,
-        help="Text encoding of the input logfiles.",
-        rich_help_panel="In- and Output",
-    ),
-]
-_TimeZone = Annotated[
-    ZoneInfo,
-    Option(
-        "--timezone",
-        metavar="TZINFO",
-        parser=_parse_tzinfo,
-        help="Timezone of the input logfiles.",
-        rich_help_panel="In- and Output",
-    ),
-]
-_Exclude = Annotated[
-    re.Pattern | None,
-    Option(
-        "--exclude",
-        "-E",
-        metavar="REGEX",
-        parser=_parse_regex,
-        help="Regular expression matched against excluded logfile paths.",
-        rich_help_panel="In- and Output",
-    ),
-]
-_Recursive = Annotated[
-    bool,
-    Option(
-        "--recursive",
-        "-r",
-        help="Whether to recursively visit subdirectories.",
-        rich_help_panel="In- and Output",
-    ),
-]
-_Format = Annotated[
-    LogFormat | None,
-    Option(
-        "--format",
-        "-f",
-        help="Input format, or none to auto-detect.",
-        rich_help_panel="In- and Output",
-    ),
-]
-_Severity = Annotated[
-    LogLevel,
-    Option(
-        "--severity",
-        "-S",
-        metavar="-1..6",
-        help="Minimum severity.",
-        rich_help_panel="Filtering",
-    ),
-]
-ISO_FORMATS = [
+_ISO_FORMATS = [
     "%Y-%m-%d",
     "%Y-%m-%dT%H:%M:%S",
     "%Y-%m-%dT%H:%M:%S%Z",
@@ -570,39 +491,6 @@ ISO_FORMATS = [
     "%Y-%m-%d %H:%M:%S",
     "%Y-%m-%d %H:%M:%S%Z",
     "%Y-%m-%d %H:%M:%S%z",
-]
-_After = Annotated[
-    datetime,
-    Option(
-        "--after",
-        "-A",
-        help="Lower bound on timestamp.",
-        formats=ISO_FORMATS,
-        metavar="ISO-8601",
-        rich_help_panel="Filtering",
-    ),
-]
-_Before = Annotated[
-    datetime,
-    Option(
-        "--before",
-        "-B",
-        help="Upper bound on timestamp.",
-        formats=ISO_FORMATS,
-        metavar="ISO-8601",
-        rich_help_panel="Filtering",
-    ),
-]
-_Matches = Annotated[
-    re.Pattern | None,
-    Option(
-        "--matches",
-        "-m",
-        parser=_parse_regex,
-        metavar="REGEX",
-        help="Regular expression matched against the message.",
-        rich_help_panel="Filtering",
-    ),
 ]
 
 
@@ -616,8 +504,8 @@ def _stat(
     instance: Path | None = None
     global count, oldest, newest
     count = 0
-    oldest = datetime.max.replace(tzinfo=_TZ_UTC)
-    newest = datetime.min.replace(tzinfo=_TZ_UTC)
+    oldest = datetime.max.replace(tzinfo=TZ_UTC)
+    newest = datetime.min.replace(tzinfo=TZ_UTC)
 
     def emit_stats():
         global count, oldest, newest
@@ -636,8 +524,8 @@ def _stat(
         stdout.print("")
 
         count = 0
-        oldest = datetime.max.replace(tzinfo=_TZ_UTC)
-        newest = datetime.min.replace(tzinfo=_TZ_UTC)
+        oldest = datetime.max.replace(tzinfo=TZ_UTC)
+        newest = datetime.min.replace(tzinfo=TZ_UTC)
 
     for item in input:
         if isinstance(item, Path):
@@ -674,19 +562,120 @@ def _stat(
     compressed with gzip) and produce JSON.""",
 )
 def _main(
-    inputs: _Inputs = [_PIPE_PATH],
-    output: _Output = _PIPE_PATH,
-    encoding: _Encoding = "iso8859-3",
-    timezone: _TimeZone = "Europe/Berlin",  # type: ignore
-    exclude: _Exclude = None,
-    recursive: _Recursive = False,
-    format: _Format = None,
-    severity: _Severity = LogLevel.DEBUG,
-    after: _After = datetime.min.replace(tzinfo=_TZ_UTC),
-    before: _Before = datetime.max.replace(tzinfo=_TZ_UTC),
-    matches: _Matches = None,
+    inputs: Annotated[
+        list[Path],
+        Argument(
+            allow_dash=True,
+            metavar="INPUT",
+            help="Input file or directory, or '-' for stdin.",
+            rich_help_panel="In- and Output",
+        ),
+    ] = [_PIPE_PATH],
+    output: Annotated[
+        Path,
+        Option(
+            "--output",
+            "-o",
+            allow_dash=True,
+            metavar="OUTPUT",
+            help="Output file or directory, or '-' for stdout.",
+            rich_help_panel="In- and Output",
+        ),
+    ] = _PIPE_PATH,
+    encoding: Annotated[
+        str,
+        Option(
+            "--encoding",
+            metavar="ENCODING",
+            callback=_is_encoding,
+            help="Text encoding of the input logfiles.",
+            rich_help_panel="In- and Output",
+        ),
+    ] = "iso8859-3",
+    timezone: Annotated[
+        ZoneInfo,
+        Option(
+            "--timezone",
+            metavar="TZINFO",
+            parser=_parse_tzinfo,
+            help="Timezone in which to interpret local timestamps.",
+            rich_help_panel="In- and Output",
+        ),
+    ] = "Europe/Berlin",  # type: ignore
+    exclude: Annotated[
+        re.Pattern | None,
+        Option(
+            "--exclude",
+            "-E",
+            metavar="REGEX",
+            parser=_parse_regex,
+            help="Excludes files with paths matching a regular expresion.",
+            rich_help_panel="In- and Output",
+        ),
+    ] = None,
+    recursive: Annotated[
+        bool,
+        Option(
+            "--recursive",
+            "-r",
+            help="Recursively detect instances in the input directory.",
+            rich_help_panel="In- and Output",
+        ),
+    ] = False,
+    format: Annotated[
+        LogFormat | None,
+        Option(
+            "--format",
+            "-f",
+            help="Format of the input logfiles, defaults to auto-detect.",
+            rich_help_panel="In- and Output",
+        ),
+    ] = None,
+    severity: Annotated[
+        LogLevel,
+        Option(
+            "--severity",
+            "-S",
+            metavar="-1..6",
+            help="Filters for a minimum severity level.",
+            rich_help_panel="Filtering",
+        ),
+    ] = LogLevel.DEBUG,
+    after: Annotated[
+        datetime,
+        Option(
+            "--after",
+            "-A",
+            help="Filters for timestamps after an inclusive instant.",
+            formats=_ISO_FORMATS,
+            metavar="ISO-8601",
+            rich_help_panel="Filtering",
+        ),
+    ] = datetime.min.replace(tzinfo=TZ_UTC),
+    before: Annotated[
+        datetime,
+        Option(
+            "--before",
+            "-B",
+            help="Filters for timestamps before an inclusive instant.",
+            formats=_ISO_FORMATS,
+            metavar="ISO-8601",
+            rich_help_panel="Filtering",
+        ),
+    ] = datetime.max.replace(tzinfo=TZ_UTC),
+    matches: Annotated[
+        re.Pattern | None,
+        Option(
+            "--matches",
+            "-m",
+            parser=_parse_regex,
+            metavar="REGEX",
+            help="Filters for messages matching a given regular expression.",
+            rich_help_panel="Filtering",
+        ),
+    ] = None,
     stat: Annotated[
-        bool, Option("--stat", help="Do not output JSON, only compute statistics.")
+        bool, Option("--stats", help="Print statistics without generating any JSON.")
     ] = False,
     schema: Annotated[
         bool, Option("--schema", help="Show the JSON schema and exit.")
@@ -697,8 +686,25 @@ def _main(
         stdout.print_json(data=LogEntry.model_json_schema())
         return
 
-    after = _make_utc(after, timezone)
-    before = _make_utc(before, timezone)
+    # Convert --after and --before to UTC.
+    try:
+        after = make_utc(after, timezone)
+    except Exception as e:
+        raise BadParameter(f"unable to convert to UTC: {e}", param_hint="--after")
+    try:
+        before = make_utc(before, timezone)
+    except Exception as e:
+        raise BadParameter(f"unable to convert to UTC: {e}", param_hint="--before")
+
+    # Validate the input in recursive mode to prevent footguns.
+    if recursive:
+        if len(inputs) > 1:
+            raise BadParameter(f"--recursive requires single input", param_hint="INPUT")
+
+        if not inputs[0].is_dir():
+            raise BadParameter(
+                f"--recursive requires an input directory", param_hint="INPUT"
+            )
 
     def filter(entry: LogEntry) -> bool:
         if entry.level > severity:
@@ -736,13 +742,15 @@ def _main(
 
                 yield item
 
-    # Handle --stat option.
     if stat:
         _stat(ingest())
-        return
+    elif output == _PIPE_PATH:
+        for item in ingest():
+            if isinstance(item, Path):
+                continue
 
-    if output.is_dir():
-        # Write to files in directory.
+            stdout.out(item.model_dump_json())
+    elif recursive:
         file: TextIO | None = None
 
         global num_instances
@@ -776,17 +784,8 @@ def _main(
                 file.close()
 
         stdout.print(f"processed {num_instances} instance(s)", highlight=False)
-    elif output == _PIPE_PATH:
-        # Write to stdout.
-        for item in ingest():
-            if isinstance(item, Path):
-                continue
-
-            stdout.out(item.model_dump_json())
-        return
     else:
         try:
-            # Write to file.
             with output.open("wt", encoding="utf-8") as file:
                 for item in ingest():
                     if isinstance(item, Path):
