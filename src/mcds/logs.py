@@ -134,13 +134,7 @@ def parse_v1_entry(line: str) -> LogEntry | None:
     except:
         level = LogLevel.UNDEFINED
 
-    # Old entries do not have systems (officially), but they were used by some
-    # mods. Conservatively attempt to recover some systems.
-    systems, message = parse_systems(match.group("message"))
-
-    return LogEntry(
-        timestamp=timestamp, level=level, message=message, systems=tuple(systems)
-    )
+    return LogEntry(timestamp=timestamp, level=level, message=match.group("message"))
 
 
 def parse_v2_entry(line: str, today: date) -> LogEntry | None:
