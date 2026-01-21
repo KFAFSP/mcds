@@ -4,8 +4,8 @@ from dateutil.parser import parse as dateutil_parse
 from enum import IntEnum, StrEnum
 import gzip
 import io
-from mcds.console import *
-from mcds.utils import find_instances, make_utc, TZ_UTC
+from mcds.diagnostic import *
+from mcds.utils import find_instances, LineSource, make_utc, TZ_UTC, with_loc
 from pathlib import Path
 from pydantic import BaseModel
 import re
@@ -58,6 +58,27 @@ class LogEntry(BaseModel):
     level: LogLevel
     message: str
     systems: tuple[str, ...] = ()
+
+
+class LogFormat(StrEnum):
+    """Distinguishes the formats of Minecraft server logfiles."""
+
+    V1 = "v1"
+    V2 = "v2"
+    JSON = "json"
+
+    @classmethod
+    def detect(cls, line: str) -> LogFormat | None:
+        """Detects the LogFormat from a line of text."""
+
+        if line[0].isdecimal():
+            return LogFormat.V1
+        elif line.startswith("["):
+            return LogFormat.V2
+        elif line.startswith("{"):
+            return LogFormat.JSON
+        else:
+            return None
 
 
 _SYSTEM_PATTERN: Final = re.compile(r"\[(?P<system>[^\]§]+)\]\s*", re.M | re.U)
@@ -218,38 +239,18 @@ def entry_to_utc(entry: LogEntry, local_timezone: ZoneInfo) -> LogEntry:
     )
 
 
-class LogFormat(StrEnum):
-    """Distinguishes the formats of Minecraft server logfiles."""
-
-    V1 = "v1"
-    V2 = "v2"
-    JSON = "json"
-
-    @classmethod
-    def detect(cls, line: str) -> LogFormat | None:
-        """Detects the LogFormat from a line of text."""
-
-        if line[0].isdecimal():
-            return LogFormat.V1
-        elif line.startswith("["):
-            return LogFormat.V2
-        elif line.startswith("{"):
-            return LogFormat.JSON
-        else:
-            return None
+LogSource = Iterator[tuple[Location, LogEntry] | Diagnostic]
 
 
 def parse_logfile(
-    log: TextIO,
-    file: Path | None = None,
+    log: LineSource,
     format: LogFormat | None = None,
     today: date = date.today(),
-) -> Iterator[LogEntry | Diagnostic]:
+) -> LogSource:
     """Parses a logfile.
 
     Args:
         log         Logfile text reader.
-        file        File path for diagnostics (optional).
         format      LogFormat, or None to detect it automatically.
         today       Current date to which the entries are relative (optional).
 
@@ -258,71 +259,60 @@ def parse_logfile(
         Diagnostic  Diagnostic message generated during parsing.
     """
 
-    # Always read the first line.
-    line = log.readline()
-    line_index: int = 1
-    if len(line) == 0:
-        yield Diagnostic(Location(file), Severity.Remark, "file is empty")
-        return
-
-    # Obtain the correct parser for the format.
-    format = format or LogFormat.detect(line)
-    parser: Callable[[str], LogEntry | None]
-    match format:
-        case LogFormat.V1:
-            parser = parse_v1_entry
-        case LogFormat.V2:
-            parser = lambda line: parse_v2_entry(line, today)
-        case LogFormat.JSON:
-            parser = parse_json_entry
-        case _:
-            yield Diagnostic(
-                Location(file, line_index, 1),
-                Severity.Error,
-                "unable to detect format",
-                context=line,
-            )
-            return
+    parser: Callable[[str], LogEntry | None] | None = None
+    last: tuple[Location, LogEntry] | None = None
 
     # Parse all lines in the logfile.
-    last_entry: LogEntry | None = None
-    while True:
+    for location, line in log:
+        # Determine the appropriate parser, if not done already.
+        if parser is None:
+            match (format := format or LogFormat.detect(line)):
+                case LogFormat.V1:
+                    parser = parse_v1_entry
+                case LogFormat.V2:
+                    parser = lambda line: parse_v2_entry(line, today)
+                case LogFormat.JSON:
+                    parser = parse_json_entry
+                case _:
+                    yield Diagnostic(
+                        location.replace(column=1),
+                        Severity.Error,
+                        "unable to detect format",
+                        context=line,
+                    )
+                    continue
+
         try:
-            # Parse the next entry, and yield the old one if its done.
+            # Parse the next entry and yield the last one.
             if (entry := parser(line)) is not None:
-                if last_entry is not None:
-                    yield last_entry
-                last_entry = entry
-            elif last_entry is None:
-                # Entry couldn't be parsed, so we assume its a continuation.
+                if last is not None:
+                    yield last
+                last = (location, entry)
+            elif last is None:
                 # If no entry was parsed yet, we're losing data.
                 yield Diagnostic(
-                    Location(file, line_index, 1),
+                    location.replace(column=1),
                     Severity.Error,
                     "unable to match entry pattern",
                     context=line,
                 )
             else:
-                last_entry = amend_entry(last_entry, line)
+                # Current line is a continuation of the last entry.
+                last = (last[0], amend_entry(last[1], line))
         except Exception as e:
             yield Diagnostic(
-                Location(file, line_index),
-                Severity.Warning,
+                location,
+                Severity.Error,
                 f"failed to parse entry: {e}",
                 context=line,
             )
 
-        line = log.readline()
-        line_index += 1
-        if len(line) == 0:
-            break
-
-    if last_entry is not None:
-        yield last_entry
+    if last is not None:
+        yield last
 
 
-_GZIP_MAGIC = b"\x1f\x8b\x08"
-_PIPE_PATH = Path("-")
+_GZIP_MAGIC: Final = b"\x1f\x8b\x08"
+_PIPE_PATH: Final = Path("-")
 
 
 def collect(
@@ -332,7 +322,7 @@ def collect(
     exclude: re.Pattern | None = None,
     recursive: bool = False,
     format: LogFormat | None = None,
-) -> Iterator[Path | LogEntry | Diagnostic]:
+) -> Iterator[Path | tuple[Location, LogEntry] | Diagnostic]:
     """Collects log entries.
 
     Args:
@@ -407,7 +397,7 @@ def collect(
     elif input.is_file():
         # Read from file.
         if exclude and any(exclude.finditer(input.__str__())):
-            stderr.print(Severity.Remark, f"skipping excluded file '{input}'")
+            remark(f"skipping excluded file '{input}'")
             return
 
         # Detect relative start date.
@@ -440,20 +430,26 @@ def collect(
         # Parse the stream.
         with stream:
             with io.TextIOWrapper(stream, encoding=encoding, errors="ignore") as log:
-                for entry in parse_logfile(log, format=format, file=input, today=today):
-                    if isinstance(entry, Diagnostic):
-                        yield entry
+                for item in parse_logfile(
+                    with_loc(log, file=input), format=format, today=today
+                ):
+                    if isinstance(item, Diagnostic):
+                        yield item
                         continue
 
                     if timezone is None:
-                        yield entry
+                        yield item
                         continue
 
                     # Convert from local time to UTC.
                     try:
-                        yield entry_to_utc(entry, timezone)
+                        yield (item[0], entry_to_utc(item[1], timezone))
                     except:
-                        raise NotImplementedError()
+                        yield Diagnostic(
+                            item[0],
+                            Severity.Warning,
+                            f"can't convert {item[1].timestamp} to UTC",
+                        )
 
 
 app = Typer()
@@ -722,6 +718,9 @@ def _main(
 
     def ingest() -> Iterator[Path | LogEntry]:
         for input in inputs:
+            if input.is_dir() and format is not None:
+                warn(f"--format is ignored in directory {input}")
+
             for item in collect(
                 input,
                 encoding=encoding,
@@ -731,16 +730,15 @@ def _main(
                 format=format,
             ):
                 if isinstance(item, Diagnostic):
-                    # Handle diagnostic by printing it immediately.
-                    stderr.print(item)
+                    report(item)
                     continue
 
-                if isinstance(item, LogEntry):
-                    if filter(item):
-                        yield item
+                if isinstance(item, Path):
+                    yield item
                     continue
 
-                yield item
+                if filter(item[1]):
+                    yield item[1]
 
     if stat:
         _stat(ingest())
@@ -777,8 +775,7 @@ def _main(
                 file.write(item.model_dump_json())
                 file.write("\n")
         except Exception as e:
-            stderr.print(Severity.Error, f"{e}")
-            raise Exit(1)
+            error(e, exit=1)
         finally:
             if file is not None:
                 file.close()
@@ -794,5 +791,4 @@ def _main(
                     file.write(item.model_dump_json())
                     file.write("\n")
         except Exception as e:
-            stderr.print(Severity.Error, f"{e}")
-            raise Exit(1)
+            error(e, exit=1)

@@ -1,10 +1,12 @@
-from mcds.console import *
+from mcds.diagnostic import *
 from mcds.logs import app as logs_app
-import typer
+from sys import exit
+from typer import Option, Typer
+from typing import Annotated
 
 from pathlib import Path
 
-app = typer.Typer(
+app = Typer(
     short_help="Minecraft Server DataSet Utility.",
     help="""Minecraft Server DataSet Utility.
 
@@ -16,5 +18,28 @@ app = typer.Typer(
 app.add_typer(logs_app)
 
 
+@app.callback()
+def _callback(
+    no_warnings: Annotated[
+        bool,
+        Option(
+            "--no-warnings",
+            "-w",
+            callback=lambda x: suppress_warnings.set(x),
+            help="Suppresses warnings and remarks in the output.",
+        ),
+    ] = False,
+):
+    pass
+
+
 def main():
-    app()
+    try:
+        app()
+    except SystemExit as e:
+        if e.code != 0:
+            exit(e.code)
+
+        # Consider non-zero error_counter to indicate a run failure regardless.
+        num_errors = error_counter.get()
+        exit(0 if num_errors == 0 else 1)

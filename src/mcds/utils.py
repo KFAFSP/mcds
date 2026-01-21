@@ -1,10 +1,22 @@
 from datetime import datetime
+from mcds.diagnostic import Location
 from pathlib import Path
-from typing import Iterator
+from typing import Iterable, Iterator, TextIO
 from zoneinfo import ZoneInfo
 
 
 TZ_UTC = ZoneInfo("UTC")
+
+
+LineSource = Iterator[tuple[Location, str]]
+
+
+def with_loc(text: TextIO, file: Path | None = None) -> LineSource:
+    line_number = 0
+
+    for line in text:
+        line_number += 1
+        yield (Location(file, line_number), line)
 
 
 def make_utc(dt: datetime, local_timezone: ZoneInfo) -> datetime:
