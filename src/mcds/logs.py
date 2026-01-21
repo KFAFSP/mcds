@@ -1,5 +1,4 @@
 import codecs
-from dataclasses import dataclass, field, replace
 from datetime import datetime, date, time
 from dateutil.parser import parse as dateutil_parse
 from enum import IntEnum, StrEnum
@@ -45,7 +44,6 @@ class LogLevel(IntEnum):
         return self.name
 
 
-@dataclass(frozen=True)
 class LogEntry(BaseModel):
     """Represents an entry in a Minecraft server logfile.
 
@@ -59,7 +57,7 @@ class LogEntry(BaseModel):
     timestamp: datetime
     level: LogLevel
     message: str
-    systems: tuple[str, ...] = field(default=())
+    systems: tuple[str, ...] = ()
 
 
 _SYSTEM_PATTERN: Final = re.compile(r"\[(?P<system>[^\]§]+)\]\s*", re.M | re.U)
@@ -215,7 +213,7 @@ def parse_json_entry(line: str) -> LogEntry:
 def amend_entry(entry: LogEntry, continuation: str) -> LogEntry:
     """Amends a LogEntry by continuing its message."""
 
-    return replace(entry, message=entry.message + "\n" + continuation)
+    return entry.model_copy(update={"message": entry.message + "\n" + continuation})
 
 
 class LogFormat(StrEnum):
@@ -444,11 +442,12 @@ def collect(
                         continue
 
                     # Convert from local time to UTC.
-                    yield replace(
-                        entry,
-                        timestamp=entry.timestamp.replace(tzinfo=timezone).astimezone(
-                            _TZ_UTC
-                        ),
+                    yield entry.model_copy(
+                        update={
+                            "timestamp": entry.timestamp.replace(
+                                tzinfo=timezone
+                            ).astimezone(_TZ_UTC)
+                        }
                     )
 
 
