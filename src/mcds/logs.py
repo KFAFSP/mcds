@@ -188,6 +188,7 @@ def parse_v2_entry(line: str, today: date) -> LogEntry | None:
     if (sep := systems[1].rfind("/")) != -1:
         try:
             level = LogLevel(systems[1][sep + 1 :])
+            systems[1] = systems[1][:sep]
         except:
             pass
 
@@ -195,7 +196,7 @@ def parse_v2_entry(line: str, today: date) -> LogEntry | None:
         timestamp=timestamp,
         level=level,
         message=message[:-1],
-        systems=tuple(systems[2:]),
+        systems=tuple(systems[1:]),
     )
 
 
