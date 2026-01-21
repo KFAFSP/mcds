@@ -2,15 +2,12 @@ import codecs
 from datetime import datetime, date, time
 from dateutil.parser import parse as dateutil_parse
 from enum import IntEnum, StrEnum
-import gzip
-import io
 from mcds.diagnostic import *
-from mcds.utils import find_instances, LineSource, make_utc, TZ_UTC, with_loc
+from mcds.utils import *
 from pathlib import Path
 from pydantic import BaseModel
 import re
-import sys
-from typer import Argument, BadParameter, Exit, Option, Typer
+from typer import Argument, BadParameter, Option, Typer
 from typing import Annotated, Callable, Final, Iterable, Iterator, Self, TextIO
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -152,7 +149,7 @@ def parse_v1_entry(line: str) -> LogEntry | None:
     level: LogLevel
     try:
         level = LogLevel(match.group("level"))
-    except:
+    except KeyError:
         level = LogLevel.UNDEFINED
 
     return LogEntry(timestamp=timestamp, level=level, message=match.group("message"))
@@ -191,7 +188,7 @@ def parse_v2_entry(line: str, today: date) -> LogEntry | None:
     try:
         # We expect there to be a time relative to the current day.
         timestamp = datetime.combine(today, time.fromisoformat(systems[0]))
-    except:
+    except Exception:
         # Newer formats / other logging configurations store absolute time.
         timestamp = dateutil_parse(systems[0], default=datetime.combine(today, time()))
 
@@ -202,7 +199,7 @@ def parse_v2_entry(line: str, today: date) -> LogEntry | None:
         try:
             level = LogLevel(systems[1][sep + 1 :])
             systems[1] = systems[1][:sep]
-        except:
+        except Exception:
             pass
 
     return LogEntry(
@@ -311,10 +308,6 @@ def parse_logfile(
         yield last
 
 
-_GZIP_MAGIC: Final = b"\x1f\x8b\x08"
-_PIPE_PATH: Final = Path("-")
-
-
 def collect(
     input: Path,
     encoding: str = "iso8859-3",
@@ -388,68 +381,44 @@ def collect(
                 )
         return
 
-    # Open the input for peekable reading.
+    # Handle exclusion and detect relative start date.
     today: date = date.today()
-    peekable: io.BufferedReader
-    if input == _PIPE_PATH:
-        # Read from stdin.
-        peekable = io.BufferedReader(sys.stdin.buffer)  # type: ignore
+    if input == PIPE_PATH:
+        pass
     elif input.is_file():
-        # Read from file.
         if exclude and any(exclude.finditer(input.__str__())):
             remark(f"skipping excluded file '{input}'")
             return
 
-        # Detect relative start date.
         today = date.fromtimestamp(input.stat().st_mtime)
         try:
             today = date.fromisoformat(input.name[:10])
-        except:
+        except Exception:
             pass
-
-        peekable = input.open("rb")
     else:
         yield Diagnostic(Location(), Severity.Error, f"file '{input}' does not exist")
         return
 
-    with peekable:
-        # Detect and decompress gzip encoded files.
-        stream: io.BufferedIOBase
-        if peekable.peek(len(_GZIP_MAGIC)).startswith(_GZIP_MAGIC):
-            if not input.name.endswith(".gz"):
-                location = Location(input)
-                if input == _PIPE_PATH:
-                    location = Location()
+    # Process the input file.
+    with InputFile(input, encoding=encoding, errors="ignore") as log:
+        for item in parse_logfile(log, format=format, today=today):
+            if isinstance(item, Diagnostic):
+                yield item
+                continue
+
+            if timezone is None:
+                yield item
+                continue
+
+            # Convert from local time to UTC.
+            try:
+                yield (item[0], entry_to_utc(item[1], timezone))
+            except Exception:
                 yield Diagnostic(
-                    location, Severity.Remark, f"detected gzip compression"
+                    item[0],
+                    Severity.Warning,
+                    f"can't convert {item[1].timestamp} to UTC",
                 )
-            stream = gzip.GzipFile(fileobj=peekable, mode="rb")
-        else:
-            stream = peekable
-
-        # Parse the stream.
-        with stream:
-            with io.TextIOWrapper(stream, encoding=encoding, errors="ignore") as log:
-                for item in parse_logfile(
-                    with_loc(log, file=input), format=format, today=today
-                ):
-                    if isinstance(item, Diagnostic):
-                        yield item
-                        continue
-
-                    if timezone is None:
-                        yield item
-                        continue
-
-                    # Convert from local time to UTC.
-                    try:
-                        yield (item[0], entry_to_utc(item[1], timezone))
-                    except:
-                        yield Diagnostic(
-                            item[0],
-                            Severity.Warning,
-                            f"can't convert {item[1].timestamp} to UTC",
-                        )
 
 
 app = Typer()
@@ -490,7 +459,7 @@ _ISO_FORMATS = [
 ]
 
 
-def _stat(
+def _stats(
     input: Iterable[Path | LogEntry],
 ):
     num_instances = 0
@@ -566,7 +535,7 @@ def _main(
             help="Input file or directory, or '-' for stdin.",
             rich_help_panel="In- and Output",
         ),
-    ] = [_PIPE_PATH],
+    ] = [PIPE_PATH],
     output: Annotated[
         Path,
         Option(
@@ -577,7 +546,7 @@ def _main(
             help="Output file or directory, or '-' for stdout.",
             rich_help_panel="In- and Output",
         ),
-    ] = _PIPE_PATH,
+    ] = PIPE_PATH,
     encoding: Annotated[
         str,
         Option(
@@ -673,6 +642,15 @@ def _main(
     stat: Annotated[
         bool, Option("--stats", help="Print statistics without generating any JSON.")
     ] = False,
+    gzip: Annotated[
+        bool,
+        Option(
+            "--gzip",
+            "-z",
+            help="Compress the output using gzip.",
+            rich_help_panel="In- and Output",
+        ),
+    ] = False,
     schema: Annotated[
         bool, Option("--schema", help="Show the JSON schema and exit.")
     ] = False,
@@ -741,25 +719,26 @@ def _main(
                     yield item[1]
 
     if stat:
-        _stat(ingest())
-    elif output == _PIPE_PATH:
-        for item in ingest():
-            if isinstance(item, Path):
-                continue
+        if gzip:
+            remark("--gzip is ignored with --stats")
 
-            stdout.out(item.model_dump_json())
+        _stats(ingest())
     elif recursive:
         file: TextIO | None = None
 
         global num_instances
         num_instances = 0
 
+        suffix = "jsonl"
+        if gzip:
+            suffix += ".gz"
+
         def open(instance: Path) -> TextIO:
             global num_instances
             num_instances += 1
-            path = output / instance.with_name(f"{instance.name}.jsonl")
+            path = output / instance.with_name(f"{instance.name}.{suffix}")
             path.parent.mkdir(parents=True, exist_ok=True)
-            return path.open("wt", encoding="utf-8")
+            return OutputFile(path, gzip=gzip)
 
         try:
             for item in ingest():
@@ -783,7 +762,7 @@ def _main(
         stdout.print(f"processed {num_instances} instance(s)", highlight=False)
     else:
         try:
-            with output.open("wt", encoding="utf-8") as file:
+            with OutputFile(output, gzip=gzip) as file:
                 for item in ingest():
                     if isinstance(item, Path):
                         continue
