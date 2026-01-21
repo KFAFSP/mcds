@@ -218,6 +218,8 @@ def amend_entry(entry: LogEntry, continuation: str) -> LogEntry:
 
 
 class LogFormat(StrEnum):
+    """Distinguishes the formats of Minecraft server logfiles."""
+
     V1 = "v1"
     V2 = "v2"
     JSON = "json"
@@ -322,12 +324,28 @@ _PIPE_PATH = Path("-")
 
 def collect(
     input: Path,
-    encoding: str,
-    timezone: ZoneInfo,
+    encoding: str = "iso8859-3",
+    timezone: ZoneInfo | None = None,
     exclude: re.Pattern | None = None,
     recursive: bool = False,
     format: LogFormat | None = None,
 ) -> Iterator[Path | LogEntry | Diagnostic]:
+    """Collects log entries.
+
+    Args:
+        input       Search path.
+        encoding    Text encoding.
+        timezone    Local timezone for normalization to UTC (optional).
+        exclude     Regular expression matched against filenames to exclude.
+        recursive   Whether to recursively search for server instances.
+        format      Expected input format, defaults to autodetection.
+
+    Yields:
+        Path        Found an instance, given relative to input.
+        LogEntry    Parsed entry.
+        Diagnostic  Diagnostic message generated during parsing.
+    """
+
     # Handle collecting from instance directories.
     if input.is_dir():
         found_instance = False
@@ -385,7 +403,7 @@ def collect(
         peekable = io.BufferedReader(sys.stdin.buffer)  # type: ignore
     elif input.is_file():
         # Read from file.
-        if exclude and exclude.match(input) is not None:
+        if exclude and any(exclude.finditer(input.__str__())):
             stderr.print(Severity.Remark, f"skipping excluded file '{input}'")
             return
 
