@@ -2,11 +2,22 @@ import codecs
 from datetime import datetime, date, time
 from dateutil.parser import parse as dateutil_parse
 from enum import IntEnum, StrEnum
-from mcds.diagnostic import *
+from mcds.diagnostic import (
+    Diagnostic,
+    emit,
+    error,
+    Location,
+    Severity,
+    STDERR,
+    STDOUT,
+    warn,
+)
 from mcds.utils import *
 from pathlib import Path
 from pydantic import BaseModel
 import re
+from rich.progress import track
+from rich.status import Status
 from typer import Argument, BadParameter, Option, Typer
 from typing import Annotated, Callable, Final, Iterable, Iterator, Self, TextIO
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -272,9 +283,9 @@ def parse_logfile(
                     parser = parse_json_entry
                 case _:
                     yield Diagnostic(
-                        location.replace(column=1),
                         Severity.Error,
                         "unable to detect format",
+                        location=location.at(1),
                         context=line,
                     )
                     continue
@@ -288,9 +299,9 @@ def parse_logfile(
             elif last is None:
                 # If no entry was parsed yet, we're losing data.
                 yield Diagnostic(
-                    location.replace(column=1),
                     Severity.Error,
                     "unable to match entry pattern",
+                    location=location.at(1),
                     context=line,
                 )
             else:
@@ -298,9 +309,9 @@ def parse_logfile(
                 last = (last[0], amend_entry(last[1], line))
         except Exception as e:
             yield Diagnostic(
-                location,
                 Severity.Error,
                 f"failed to parse entry: {e}",
+                location=location,
                 context=line,
             )
 
@@ -367,7 +378,6 @@ def collect(
                     )
             else:
                 yield Diagnostic(
-                    Location(),
                     Severity.Warning,
                     f"no logs found in instance '{instance}'",
                 )
@@ -375,7 +385,6 @@ def collect(
         if not found_instance and not recursive:
             if not recursive:
                 yield Diagnostic(
-                    Location(),
                     Severity.Error,
                     f"'{input}' is not a Minecraft server instance",
                 )
@@ -396,7 +405,7 @@ def collect(
         except Exception:
             pass
     else:
-        yield Diagnostic(Location(), Severity.Error, f"file '{input}' does not exist")
+        yield Diagnostic(Severity.Error, f"file '{input}' does not exist")
         return
 
     # Process the input file.
@@ -415,9 +424,9 @@ def collect(
                 yield (item[0], entry_to_utc(item[1], timezone))
             except Exception:
                 yield Diagnostic(
-                    item[0],
                     Severity.Warning,
                     f"can't convert {item[1].timestamp} to UTC",
+                    location=item[0],
                 )
 
 
@@ -478,15 +487,15 @@ def _stats(
         if count == 0 and instance is None:
             return
         if instance is not None:
-            stdout.print(f"instance '{instance}':")
+            STDERR.print(f"instance '{instance}':")
 
-        stdout.print(f"   count: {count}")
+        STDERR.print(f"   count: {count}")
         if count > 0:
-            stdout.print(f"  oldest: {oldest.isoformat(" ")}")
-            stdout.print(
+            STDERR.print(f"  oldest: {oldest.isoformat(" ")}")
+            STDERR.print(
                 f"  newest: {newest.isoformat(" ")} ({(newest - oldest).days} days later)"
             )
-        stdout.print("")
+        STDERR.print("")
 
         count = 0
         oldest = datetime.max.replace(tzinfo=TZ_UTC)
@@ -510,10 +519,10 @@ def _stats(
 
     # Print a total.
     if num_entries > 0:
-        stdout.print(f"total:")
-        stdout.print(f"  {num_entries} entry(s)", highlight=False)
+        STDERR.print(f"total:")
+        STDERR.print(f"  {num_entries} entry(s)", highlight=False)
         if num_instances > 0:
-            stdout.print(f"  {num_instances} instance(s)", highlight=False)
+            STDERR.print(f"  {num_instances} instance(s)", highlight=False)
 
 
 @app.command(
@@ -657,7 +666,7 @@ def _main(
 ):
     # Handle --schema option.
     if schema:
-        stdout.print_json(data=LogEntry.model_json_schema())
+        STDOUT.print_json(data=LogEntry.model_json_schema())
         return
 
     # Convert --after and --before to UTC.
@@ -695,28 +704,40 @@ def _main(
         return True
 
     def ingest() -> Iterator[Path | LogEntry]:
+        instance: Status | None = None
         for input in inputs:
             if input.is_dir() and format is not None:
                 warn(f"--format is ignored in directory {input}")
 
-            for item in collect(
-                input,
-                encoding=encoding,
-                timezone=timezone,
-                exclude=exclude,
-                recursive=recursive,
-                format=format,
+            for item in track(
+                collect(
+                    input,
+                    encoding=encoding,
+                    timezone=timezone,
+                    exclude=exclude,
+                    recursive=recursive,
+                    format=format,
+                ),
+                f"in '{input}'",
+                console=STDERR,
             ):
                 if isinstance(item, Diagnostic):
-                    report(item)
+                    emit(item)
                     continue
 
                 if isinstance(item, Path):
+                    if instance is not None:
+                        instance.stop()
+                    instance = STDERR.status(f"instance '{item.__str__()}'")
+                    instance.start()
                     yield item
                     continue
 
                 if filter(item[1]):
                     yield item[1]
+
+        if instance is not None:
+            instance.stop()
 
     if stat:
         if gzip:
@@ -759,7 +780,7 @@ def _main(
             if file is not None:
                 file.close()
 
-        stdout.print(f"processed {num_instances} instance(s)", highlight=False)
+        STDERR.print(f"processed {num_instances} instance(s)", highlight=False)
     else:
         try:
             with OutputFile(output, gzip=gzip) as file:

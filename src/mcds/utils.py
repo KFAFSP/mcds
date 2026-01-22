@@ -1,7 +1,7 @@
 from datetime import datetime
 from gzip import GzipFile
 from io import BufferedReader, BufferedWriter, TextIOWrapper, UnsupportedOperation
-from mcds.diagnostic import Location, remark
+from mcds.diagnostic import Location, remark, PIPE_PATH
 from pathlib import Path
 import sys
 from typing import BinaryIO, Final, Iterable, Iterator, Self, TextIO
@@ -9,12 +9,13 @@ from zoneinfo import ZoneInfo
 
 
 TZ_UTC = ZoneInfo("UTC")
+GZIP_MAGIC: Final = b"\x1f\x8b\x08"
 
 
 LineSource = Iterator[tuple[Location, str]]
 
 
-def with_loc(text: TextIO, file: Path | None = None) -> LineSource:
+def with_loc(text: TextIO, file: Path) -> LineSource:
     """Iterates over location-line pairs in a text reader."""
 
     line_number = 0
@@ -22,10 +23,6 @@ def with_loc(text: TextIO, file: Path | None = None) -> LineSource:
     for line in text:
         line_number += 1
         yield (Location(file, line_number), line)
-
-
-GZIP_MAGIC: Final = b"\x1f\x8b\x08"
-PIPE_PATH: Final = Path("-")
 
 
 class InputFile:

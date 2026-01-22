@@ -25,7 +25,7 @@ def _callback(
         Option(
             "--no-warnings",
             "-w",
-            callback=lambda x: suppress_warnings.set(x),
+            callback=lambda x: DIAGNOSTIC_LEVEL.set(Severity.Error),
             help="Suppresses warnings and remarks in the output.",
         ),
     ] = False,
@@ -41,5 +41,5 @@ def main():
             exit(e.code)
 
         # Consider non-zero error_counter to indicate a run failure regardless.
-        num_errors = error_counter.get()
+        num_errors = ERROR_COUNT.get()
         exit(0 if num_errors == 0 else 1)

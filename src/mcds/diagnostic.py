@@ -1,60 +1,61 @@
+"""Diagnostic engine.
+
+Implements a simple diagnostic engine for emitting errors, warnings and remarks,
+optionally attached to file locations, to STDERR. In addition, manages all rich
+consoles and global verbosity switches.
+
+Diagnostics are modeled after LLVM / MLIR, but without the SourceMgr.
+"""
+
 from contextvars import ContextVar
-from dataclasses import dataclass, field, replace
 from enum import IntEnum
 from pathlib import Path
+from typing import Callable, Final, Iterator, Self
+
+from msgspec import Struct
 from rich.console import Console, ConsoleOptions, RenderResult
 from rich.segment import Segment
 from rich.style import Style
 from typer import Exit
-from typing import Final, Self
-
-suppress_warnings = ContextVar("suppress_warnings", default=False)
-error_counter = ContextVar("error_counter", default=0)
-
-_LOCATION_STYLE: Final = Style(bold=True, color="green")
-_UNKNOWN_LOCATION: Final = Segment("<unknown location>", _LOCATION_STYLE)
-
-
-@dataclass(frozen=True)
-class Location:
-    file: Path | None = field(default=None)
-    line: int | None = field(default=None)
-    column: int | None = field(default=None)
-
-    def replace(self: Self, **changes) -> Location:
-        return replace(self, **changes)
-
-    def __bool__(self: Self) -> bool:
-        return self.file is not None or self.line is not None
-
-    def __rich_console__(
-        self: Self, console: Console, options: ConsoleOptions
-    ) -> RenderResult:
-        if self.file is not None:
-            path = self.file.absolute().relative_to(Path.cwd(), walk_up=True)
-            yield Segment(path.__str__(), _LOCATION_STYLE)
-
-        if self.line is not None:
-            yield Segment(f":{self.line}", _LOCATION_STYLE)
-            if self.column is not None:
-                yield Segment(f":{self.column}", _LOCATION_STYLE)
-        elif self.file is None:
-            yield _UNKNOWN_LOCATION
 
 
 _ERROR: Final = Segment("error: ", Style(color="red", bold=True))
 _WARNING: Final = Segment("warning: ", Style(color="magenta", bold=True))
 _REMARK: Final = Segment("remark: ", Style(color="blue", bold=True))
+_NOTE: Final = Segment("note: ", Style(color="cyan", bold=True))
+_BOLD: Final = Style(bold=True)
+_LOCATION: Final = Style(color="green", bold=True)
+_STDIN: Final = Segment("<stdin>", _LOCATION)
+_NEWLINE: Final = Segment("\n")
+_CARET: Final = Segment("^", _LOCATION)
+
+
+def relative_to_cwd(path: Path) -> Path:
+    """Obtains a path relative to the current working directory."""
+
+    return path.expanduser().absolute().relative_to(Path.cwd(), walk_up=True)
+
+
+PIPE_PATH: Final = Path("-")
+"""Path that represents STDIN/STDOUT."""
 
 
 class Severity(IntEnum):
-    Error = 0
-    Warning = 1
-    Remark = 2
+    """Indicates a diagnostic severity level."""
+
+    Error = 1
+    """An error that will eventually cause the program to exit with code 1."""
+    Warning = 0
+    """A warning that indicates potentially undesired behavior or data loss."""
+    Remark = -1
+    """An informative remark with no bearing on the program result."""
+
+    def __str__(self: Self) -> str:
+        return self.name
 
     def __rich_console__(
         self: Self, console: Console, options: ConsoleOptions
-    ) -> RenderResult:
+    ) -> Iterator[Segment]:
         match self:
             case Severity.Error:
                 yield _ERROR
@@ -64,121 +65,203 @@ class Severity(IntEnum):
                 yield _REMARK
 
 
-_NOTE: Final = Segment("note: ", Style(color="cyan", bold=True))
+class Location(Struct, omit_defaults=True):
+    """Represents a location inside a file."""
+
+    file: Path
+    """Path to the file, or PIPE_PATH for stdin."""
+    line: int | None = None
+    """Line number (optional)."""
+    column: int | None = None
+    """Character offset in the line (optional)."""
+
+    def at(self: Self, column: int = 0, line: int | None = None) -> Location:
+        """Obtains an updated copy of this Location.
+
+        Arguments:
+            column      New character offset in the line, defaults to 0.
+            line        New line number (optional).
+        """
+
+        return Location(self.file, line or self.line, column)
+
+    def __str__(self: Self) -> str:
+        result: str
+        if (file := self.file) != PIPE_PATH:
+            result = relative_to_cwd(file).__str__()
+        else:
+            result = _STDIN.text
+
+        if (line := self.line) is not None:
+            result += f":{line}"
+            if (column := self.column) is not None:
+                result += f":{column}"
+
+        return result
+
+    def __rich_console__(
+        self: Self, console: Console, options: ConsoleOptions
+    ) -> Iterator[Segment]:
+        if (file := self.file) != PIPE_PATH:
+            relative = relative_to_cwd(file)
+            yield Segment(relative.__str__(), _LOCATION)
+        else:
+            yield _STDIN
+
+        if (line := self.line) is not None:
+            yield Segment(f":{line}", _LOCATION)
+            if (column := self.column) is not None:
+                yield Segment(f":{column}", _LOCATION)
 
 
 def _render_context(context: str, location: Location | None) -> RenderResult:
-    line = location is not None and location.line
-    if line is not None:
-        yield Segment(f"{line:>5} ", _LOCATION_STYLE)
-        yield Segment("| ")
+    if location is not None and (line := location.line) is not None:
+        prefix = f"{line:>5} "
+        yield Segment(prefix, _LOCATION)
+        yield Segment(f"| {context}")
+        if (column := location.column) is not None:
+            yield _NEWLINE
+            yield Segment(f"{" "*len(prefix)}|{" "*column}")
+            yield _CARET
     else:
-        yield Segment("      | ")
-
-    yield Segment(context.replace("\n", ""))
-
-    column = location is not None and location.column
-    if column is not None:
-        yield Segment("\n      | ")
-        yield Segment(f"{" "*(column-1)}^", _LOCATION_STYLE)
+        yield Segment(f"      | {context}")
 
 
-_LINE_BREAK: Final = Segment("\n")
+class Note(Struct, omit_defaults=True):
+    """Holds supplementary information to a Diagnostic."""
 
-
-@dataclass(frozen=True)
-class Note:
     message: str
-    location: Location | None = field(default=None)
-    context: str | None = field(default=None)
+    """Message string."""
+    location: Location | None = None
+    """Attached location (optional)."""
+    context: str | None = None
+    """Attached context at the location (optional)."""
 
     def __rich_console__(
         self: Self, console: Console, options: ConsoleOptions
     ) -> RenderResult:
-        if self.location:
-            yield self.location
-            yield Segment(": ", _LOCATION_STYLE)
+        if (location := self.location) is not None:
+            yield location
 
         yield _NOTE
         yield Segment(self.message)
 
-        if self.context is not None:
-            yield _LINE_BREAK
-            yield from _render_context(self.context, self.location)
-
-        yield _LINE_BREAK
+        if (context := self.context) is not None:
+            yield _NEWLINE
+            yield from _render_context(context, self.location)
 
 
-_MESSAGE_STYLE: Final = Style(bold=True)
+class Diagnostic(Struct, omit_defaults=True):
+    """Represents a diagnostic message generated by the program."""
 
-
-@dataclass(frozen=True)
-class Diagnostic:
-    location: Location
     severity: Severity
+    """Severity of this diagnotic."""
     message: str
-    context: str | None = field(default=None)
-    notes: tuple[Note, ...] = field(default=())
+    """Message string."""
+    location: Location | None = None
+    """Attached location (optional)."""
+    context: str | None = None
+    """Attached context at the location (optional)."""
+    notes: tuple[Note, ...] = ()
+    """Notes attached to this diagnostic (optional)."""
 
     def __rich_console__(
         self: Self, console: Console, options: ConsoleOptions
     ) -> RenderResult:
-        if self.location:
-            yield self.location
-            yield Segment(": ", _LOCATION_STYLE)
+        if (location := self.location) is not None:
+            yield location
+            yield Segment(": ", _LOCATION)
 
         yield self.severity
-        yield Segment(self.message, _MESSAGE_STYLE)
+        yield Segment(self.message, _BOLD)
+        yield _NEWLINE
 
-        if self.context is not None:
-            yield _LINE_BREAK
-            yield from _render_context(self.context, self.location)
+        if (context := self.context) is not None:
+            yield from _render_context(context, self.location)
+            yield _NEWLINE
 
-        yield _LINE_BREAK
         for note in self.notes:
             yield note
+            yield _NEWLINE
 
 
-stdout = Console()
-stderr = Console(stderr=True)
+STDOUT: Final[Console] = Console()
+"""Rich console that writes to sys.stdout."""
+
+STDERR: Final[Console] = Console(stderr=True)
+"""Rich console that writes to sys.stderr."""
+
+ERROR_COUNT: Final[ContextVar[int]] = ContextVar("error_count", default=0)
+"""Tracks the number of errors emitted by the default diagnostic_handler."""
+
+DIAGNOSTIC_LEVEL: Final[ContextVar[Severity | int]] = ContextVar(
+    "diagnostic_level", default=Severity.Warning
+)
+"""Configures a severity filter for the default diagnostic_handler."""
+
+DIAGNOSTIC_LEVEL_QUIET: Final = 100
+"""Value for DIAGNOSTIC_LEVEL that suppresses all diagnostics."""
+
+DiagnosticHandler = Callable[[Diagnostic], bool]
+"""Type of a diagnostic handler function."""
 
 
-def report(diag: Diagnostic, exit: int | None = None):
-    """Reports a diagnostic and conditionally aborts the program."""
+def diagnostic_handler(diag: Diagnostic) -> bool:
+    """Implements a default diagnostic handler.
 
-    if diag.severity == Severity.Error or not suppress_warnings.get():
-        stderr.print(diag)
+    Increments the ERROR_COUNT when an error is handled, and prints the
+    diagnostic to STDERR if it passes the DIAGNOSTIC_LEVEL filter. Always
+    returns True.
+    """
 
-    if exit is not None:
+    if diag.severity == Severity.Error:
+        ERROR_COUNT.set(ERROR_COUNT.get() + 1)
+
+    if diag.severity >= DIAGNOSTIC_LEVEL.get():
+        STDERR.print(diag)
+
+    return True
+
+
+DIAGNOSTIC_HANDLER: Final[ContextVar[DiagnosticHandler]] = ContextVar(
+    "diagnostic_handler", default=diagnostic_handler
+)
+"""Configures the global diagnostic_handler."""
+
+
+def error(*args, exit: int = 0):
+    """Emits an error, and optionally terminates the program."""
+
+    if Severity.Error >= DIAGNOSTIC_LEVEL.get():
+        STDERR.print(Severity.Error, *args, style=_BOLD)
+
+    if exit != 0:
         raise Exit(exit)
-    elif diag.severity == Severity.Error:
-        error_counter.set(error_counter.get() + 1)
-
-
-def error(*args, exit: int | None = None):
-    """Reports an error and conditionally aborts the program."""
-
-    stderr.print(Severity.Error, *args, style=_MESSAGE_STYLE)
-
-    if exit is not None:
-        raise Exit(exit)
-    else:
-        error_counter.set(error_counter.get() + 1)
 
 
 def warn(*args):
-    """Reports a warning."""
+    """Emits a warning."""
 
-    if suppress_warnings.get():
-        return
-
-    stderr.print(Severity.Warning, *args, style=_MESSAGE_STYLE)
+    if Severity.Warning >= DIAGNOSTIC_LEVEL.get():
+        STDERR.print(Severity.Warning, *args, style=_BOLD)
 
 
 def remark(*args):
-    """Reports a remark."""
+    """Emits a remark."""
 
-    if suppress_warnings.get():
-        return
+    if Severity.Remark >= DIAGNOSTIC_LEVEL.get():
+        STDERR.print(Severity.Remark, *args, style=_BOLD)
 
-    stderr.print(Severity.Remark, *args)
+
+def note(*args):
+    """Emits a note."""
+
+    if Severity.Remark >= DIAGNOSTIC_LEVEL.get():
+        STDERR.print(_NOTE, *args)
+
+
+def emit(diag: Diagnostic):
+    """Emits a diagnostic using the current handler."""
+
+    if not DIAGNOSTIC_HANDLER.get()(diag):
+        error("unhandled diagnostic", 1)
