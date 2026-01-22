@@ -8,6 +8,14 @@ from typing import BinaryIO, Final, Iterable, Iterator, Self, TextIO
 from zoneinfo import ZoneInfo
 
 
+class ParseError(ValueError):
+    offset: int
+
+    def __init__(self: Self, message: str, offset: int):
+        super().__init__(message)
+        self.offset = offset
+
+
 TZ_UTC = ZoneInfo("UTC")
 GZIP_MAGIC: Final = b"\x1f\x8b\x08"
 

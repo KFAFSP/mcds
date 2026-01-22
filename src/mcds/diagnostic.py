@@ -10,7 +10,7 @@ Diagnostics are modeled after LLVM / MLIR, but without the SourceMgr.
 from contextvars import ContextVar
 from enum import IntEnum
 from pathlib import Path
-from typing import Callable, Final, Iterator, Self
+from typing import Callable, Final, Iterable, Iterator, Self, TypeAlias, TypeVar
 
 from msgspec import Struct
 from rich.console import Console, ConsoleOptions, RenderResult
@@ -265,3 +265,19 @@ def emit(diag: Diagnostic):
 
     if not DIAGNOSTIC_HANDLER.get()(diag):
         error("unhandled diagnostic", 1)
+
+
+T: Final = TypeVar("T", contravariant=True)
+Stream: TypeAlias = Iterable[T | Diagnostic]
+"""Constraint for an Iterable that yields contravariant T or Diagnostics."""
+
+
+def check(stream: Stream[T]) -> Iterator[T]:
+    """Yields all Ts in the stream, handling contained diagnostics."""
+
+    for item in stream:
+        if isinstance(item, Diagnostic):
+            emit(item)
+            continue
+
+        yield item

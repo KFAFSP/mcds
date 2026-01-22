@@ -3,6 +3,7 @@ from datetime import datetime, date, time
 from dateutil.parser import parse as dateutil_parse
 from enum import IntEnum, StrEnum
 from mcds.diagnostic import (
+    check,
     Diagnostic,
     emit,
     error,
@@ -13,6 +14,8 @@ from mcds.diagnostic import (
     warn,
 )
 from mcds.utils import *
+from mcds.logs2 import LogLevel, LogEntry, LogFormat
+import msgspec
 from pathlib import Path
 from pydantic import BaseModel
 import re
@@ -23,237 +26,13 @@ from typing import Annotated, Callable, Final, Iterable, Iterator, Self, TextIO
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
-class LogLevel(IntEnum):
-    """Represents the ordered severity level of a log message.
-
-    Levels of higher priority are assigned smaller integer values, with the
-    special UNDEFINED level being assigned -1 so that it will appear in all
-    filters.
-    """
-
-    UNDEFINED = -1
-    FATAL = 0
-    ERROR = 1
-    SEVERE = 2
-    WARNING = 3
-    WARN = 3
-    INFO = 4
-    TRACE = 5
-    DEBUG = 6
-
-    @classmethod
-    def _missing_(cls, value) -> "LogLevel":
-        if isinstance(value, str):
-            return LogLevel[value.upper()]
-
-        raise TypeError(f"cannot parse {value!r} as LogLevel")
-
-    def __str__(self: Self) -> str:
-        return self.name
-
-
-class LogEntry(BaseModel):
-    """Represents an entry in a Minecraft server logfile.
-
-    Attributes:
-        timestamp   Timestamp of the entry, in UTC+0.
-        level       LogLevel indicating the severity for filtering.
-        message     Raw message text without post-processing.
-        systems     Hierarchy of logging systems involved (optional).
-    """
-
-    timestamp: datetime
-    level: LogLevel
-    message: str
-    systems: tuple[str, ...] = ()
-
-
-class LogFormat(StrEnum):
-    """Distinguishes the formats of Minecraft server logfiles."""
-
-    V1 = "v1"
-    V2 = "v2"
-    JSON = "json"
-
-    @classmethod
-    def detect(cls, line: str) -> LogFormat | None:
-        """Detects the LogFormat from a line of text."""
-
-        if line[0].isdecimal():
-            return LogFormat.V1
-        elif line.startswith("["):
-            return LogFormat.V2
-        elif line.startswith("{"):
-            return LogFormat.JSON
-        else:
-            return None
-
-
-_SYSTEM_PATTERN: Final = re.compile(r"\[(?P<system>[^\]§]+)\]\s*", re.M | re.U)
-
-
-def parse_systems(line: str) -> tuple[list[str], str]:
-    """Parses a logfile line into systems and a message.
-
-    A logfile line usually consists of a sequence of systems in square brackets,
-    followed by a message, optionally separated by a colon. This method recovers
-    the systems using a best-effort strategy, consuming as many consecutive
-    systems as possible, and then declaring the rest as the message.
-
-    Args:
-        line        Logfile line.
-
-    Returns:
-        .0          List of systems.
-        .1          Trailing message.
-    """
-
-    # Collect all well-behaved system specifiers into a list.
-    systems: list[str] = list()
-    message_start: int = 0
-    for system in _SYSTEM_PATTERN.finditer(line):
-        if system.start() != message_start:
-            break
-        systems.append(system.group("system"))
-        message_start = system.end()
-
-    # Strip away the trailing colon, if any, and return the message remainder.
-    line = line[message_start:]
-    if line.startswith(": "):
-        line = line[2:]
-    return (systems, line)
-
-
-def parse_v1_entry(line: str) -> LogEntry | None:
-    """Parses a v1 logfile line into a LogEntry.
-
-    V1 entries have the following fixed format:
-
-        dddd-dd-dd dd:dd:dd [level] message
-
-    This parser accepts all lines of this format, and attempts to recover some
-    system information from the message. If this pattern is not matched, then
-    the line is rejected and must be assumed to be a continuation of the
-    previously parsed entry.
-
-    Args:
-        line        Logfile line.
-
-    Returns:
-        LogEntry    Parsed entry.
-        None        line is a continuation of a previous entry.
-    """
-
-    PATTERN: Final = re.compile(
-        r"^(?P<timestamp>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) \[(?P<level>[^\]]+)\] (?P<message>.*)$",
-        re.M | re.U,
-    )
-
-    match = PATTERN.match(line)
-    if match is None:
-        return None
-
-    # Timestamp must be parsable, otherwise the entry is discarded.
-    timestamp = datetime.fromisoformat(match.group("timestamp"))
-
-    # Attempt to parse level, fall back to UNDEFINED.
-    level: LogLevel
-    try:
-        level = LogLevel(match.group("level"))
-    except KeyError:
-        level = LogLevel.UNDEFINED
-
-    return LogEntry(timestamp=timestamp, level=level, message=match.group("message"))
-
-
-def parse_v2_entry(line: str, today: date) -> LogEntry | None:
-    """Parses a V2 logfile line into a LogEntry.
-
-    V2 entries have the following format:
-
-        [timespec] [system/level] [system]...: message
-
-    This parser accepts all lines loosely matching this format, where timespec
-    is allowed to be local time only (augmented by today). There can be an
-    arbitrary number of systems, but everything after the colon will be
-    interpreted as a message unambiguously. If this pattern is not matched, then
-    the line is rejected and must be assumed to be a continuation of the
-    previously parsed entry.
-
-    Args:
-        line        Logfile line.
-        today       Current date to which the entries are relative.
-
-    Returns:
-        LogEntry    Parsed entry.
-        None        line is a continuation of a previous entry.
-    """
-
-    # Instead of a regex, we are looking for a system with a date and level.
-    systems, message = parse_systems(line)
-    if len(systems) < 2:
-        return None
-
-    # Timestamp must be parsable, otherwise the entry is discarded.
-    timestamp: datetime
-    try:
-        # We expect there to be a time relative to the current day.
-        timestamp = datetime.combine(today, time.fromisoformat(systems[0]))
-    except Exception:
-        # Newer formats / other logging configurations store absolute time.
-        timestamp = dateutil_parse(systems[0], default=datetime.combine(today, time()))
-
-    # Attempt to parse the level after the last slash of the first true system,
-    # fall back to UNDEFINED.
-    level = LogLevel.UNDEFINED
-    if (sep := systems[1].rfind("/")) != -1:
-        try:
-            level = LogLevel(systems[1][sep + 1 :])
-            systems[1] = systems[1][:sep]
-        except Exception:
-            pass
-
-    return LogEntry(
-        timestamp=timestamp,
-        level=level,
-        message=message[:-1],
-        systems=tuple(systems[1:]),
-    )
-
-
-def parse_json_entry(line: str) -> LogEntry:
-    """Parses a JSON line into a LogEntry.
-
-    Args:
-        line        JSONL line.
-
-    Returns:
-        LogEntry    Parsed entry.
-    """
-    return LogEntry.model_validate_json(line)
-
-
-def amend_entry(entry: LogEntry, continuation: str) -> LogEntry:
-    """Amends a LogEntry by continuing its message."""
-
-    return entry.model_copy(update={"message": entry.message + "\n" + continuation})
-
-
-def entry_to_utc(entry: LogEntry, local_timezone: ZoneInfo) -> LogEntry:
-    """Converts a LogEntry's timestamp to UTC."""
-
-    return entry.model_copy(
-        update={"timestamp": make_utc(entry.timestamp, local_timezone)}
-    )
-
-
 LogSource = Iterator[tuple[Location, LogEntry] | Diagnostic]
 
 
 def parse_logfile(
     log: LineSource,
+    local_time: datetime,
     format: LogFormat | None = None,
-    today: date = date.today(),
 ) -> LogSource:
     """Parses a logfile.
 
@@ -267,7 +46,7 @@ def parse_logfile(
         Diagnostic  Diagnostic message generated during parsing.
     """
 
-    parser: Callable[[str], LogEntry | None] | None = None
+    parser: Callable[[str, datetime], LogEntry | None] | None = None
     last: tuple[Location, LogEntry] | None = None
 
     # Parse all lines in the logfile.
@@ -276,11 +55,11 @@ def parse_logfile(
         if parser is None:
             match (format := format or LogFormat.detect(line)):
                 case LogFormat.V1:
-                    parser = parse_v1_entry
+                    parser = LogEntry.parse_v1
                 case LogFormat.V2:
-                    parser = lambda line: parse_v2_entry(line, today)
+                    parser = LogEntry.parse_v2
                 case LogFormat.JSON:
-                    parser = parse_json_entry
+                    parser = lambda x, y: msgspec.json.decode(line, type=LogEntry)
                 case _:
                     yield Diagnostic(
                         Severity.Error,
@@ -292,7 +71,7 @@ def parse_logfile(
 
         try:
             # Parse the next entry and yield the last one.
-            if (entry := parser(line)) is not None:
+            if (entry := parser(line, local_time)) is not None:
                 if last is not None:
                     yield last
                 last = (location, entry)
@@ -306,7 +85,7 @@ def parse_logfile(
                 )
             else:
                 # Current line is a continuation of the last entry.
-                last = (last[0], amend_entry(last[1], line))
+                last[1].amend(line)
         except Exception as e:
             yield Diagnostic(
                 Severity.Error,
@@ -321,8 +100,8 @@ def parse_logfile(
 
 def collect(
     input: Path,
+    timezone: ZoneInfo,
     encoding: str = "iso8859-3",
-    timezone: ZoneInfo | None = None,
     exclude: re.Pattern | None = None,
     recursive: bool = False,
     format: LogFormat | None = None,
@@ -332,7 +111,7 @@ def collect(
     Args:
         input       Search path.
         encoding    Text encoding.
-        timezone    Local timezone for normalization to UTC (optional).
+        timezone    Local timezone for normalization to UTC.
         exclude     Regular expression matched against filenames to exclude.
         recursive   Whether to recursively search for server instances.
         format      Expected input format, defaults to autodetection.
@@ -391,7 +170,7 @@ def collect(
         return
 
     # Handle exclusion and detect relative start date.
-    today: date = date.today()
+    local_time: datetime = datetime.combine(date.today(), time(), timezone)
     if input == PIPE_PATH:
         pass
     elif input.is_file():
@@ -399,9 +178,17 @@ def collect(
             remark(f"skipping excluded file '{input}'")
             return
 
-        today = date.fromtimestamp(input.stat().st_mtime)
+        local_time = datetime.combine(
+            date.fromtimestamp(input.stat().st_mtime),
+            local_time.time(),
+            local_time.tzinfo,
+        )
         try:
-            today = date.fromisoformat(input.name[:10])
+            local_time = datetime.combine(
+                date.fromisoformat(input.name[:10]),
+                local_time.time(),
+                local_time.tzinfo,
+            )
         except Exception:
             pass
     else:
@@ -410,24 +197,7 @@ def collect(
 
     # Process the input file.
     with InputFile(input, encoding=encoding, errors="ignore") as log:
-        for item in parse_logfile(log, format=format, today=today):
-            if isinstance(item, Diagnostic):
-                yield item
-                continue
-
-            if timezone is None:
-                yield item
-                continue
-
-            # Convert from local time to UTC.
-            try:
-                yield (item[0], entry_to_utc(item[1], timezone))
-            except Exception:
-                yield Diagnostic(
-                    Severity.Warning,
-                    f"can't convert {item[1].timestamp} to UTC",
-                    location=item[0],
-                )
+        yield from parse_logfile(log, format=format, local_time=local_time)
 
 
 app = Typer()
@@ -575,7 +345,9 @@ def _main(
             help="Timezone in which to interpret local timestamps.",
             rich_help_panel="In- and Output",
         ),
-    ] = "Europe/Berlin",  # type: ignore
+    ] = datetime.now()
+    .astimezone()
+    .tzname(),  # type: ignore
     exclude: Annotated[
         re.Pattern | None,
         Option(
@@ -666,7 +438,7 @@ def _main(
 ):
     # Handle --schema option.
     if schema:
-        STDOUT.print_json(data=LogEntry.model_json_schema())
+        STDOUT.print_json(data=msgspec.json.schema(LogEntry))
         return
 
     # Convert --after and --before to UTC.
@@ -690,7 +462,7 @@ def _main(
             )
 
     def filter(entry: LogEntry) -> bool:
-        if entry.level > severity:
+        if entry.level < severity:
             return False
         if entry.timestamp < after:
             return False
@@ -710,21 +482,19 @@ def _main(
                 warn(f"--format is ignored in directory {input}")
 
             for item in track(
-                collect(
-                    input,
-                    encoding=encoding,
-                    timezone=timezone,
-                    exclude=exclude,
-                    recursive=recursive,
-                    format=format,
+                check(
+                    collect(
+                        input,
+                        encoding=encoding,
+                        timezone=timezone,
+                        exclude=exclude,
+                        recursive=recursive,
+                        format=format,
+                    )
                 ),
                 f"in '{input}'",
                 console=STDERR,
             ):
-                if isinstance(item, Diagnostic):
-                    emit(item)
-                    continue
-
                 if isinstance(item, Path):
                     if instance is not None:
                         instance.stop()
@@ -738,6 +508,8 @@ def _main(
 
         if instance is not None:
             instance.stop()
+
+    encoder = msgspec.json.Encoder()
 
     if stat:
         if gzip:
@@ -772,8 +544,8 @@ def _main(
                 if file is None:
                     continue
 
-                file.write(item.model_dump_json())
-                file.write("\n")
+                file.buffer.write(encoder.encode(item))
+                file.buffer.write(b"\n")
         except Exception as e:
             error(e, exit=1)
         finally:
@@ -788,7 +560,7 @@ def _main(
                     if isinstance(item, Path):
                         continue
 
-                    file.write(item.model_dump_json())
-                    file.write("\n")
+                    file.buffer.write(encoder.encode(item))
+                    file.buffer.write(b"\n")
         except Exception as e:
             error(e, exit=1)
