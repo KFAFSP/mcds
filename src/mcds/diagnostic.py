@@ -71,11 +71,12 @@ class Location(Struct, omit_defaults=True):
     column: int | None = None
     """Character offset in the line (optional)."""
 
-    def at(self: Self, column: int = 0, line: int | None = None) -> Location:
+    def at(self: Self, column: int | None = 0, line: int | None = None) -> Location:
         """Obtains an updated copy of this `Location`.
 
         Args:
-            column (int, optional): New character offset in the line. Defaults to `0`.
+            column (int, optional): New character offset in the line, or `None` to
+                remove it. Defaults to `0`.
             line (int | None, optional): New line number, or `None` to leave it
                 unchanged. Defaults to `None`.
         """
@@ -125,7 +126,7 @@ def _render_context(context: str, location: Location | None) -> RenderResult:
         yield Segment(f"| {context}")
         if (column := location.column) is not None:
             yield _NEWLINE
-            yield Segment(f"{" "*len(prefix)}|{" "*column}")
+            yield Segment(f"{' ' * len(prefix)}|{' ' * column}")
             yield _CARET
     else:
         yield Segment(f"      | {context}")

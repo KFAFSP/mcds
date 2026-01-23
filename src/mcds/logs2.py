@@ -3,17 +3,19 @@
 from datetime import datetime, time
 from enum import IntEnum, StrEnum
 import re
-from typing import Annotated, Final, Iterable, Self
+from typing import Annotated, Callable, Final, Iterable, Iterator, Self
 
 from dateutil.parser import parse as dateutil_parse
-from msgspec import Meta, Struct
+from msgspec import DecodeError, Meta, Struct
+from msgspec.json import Decoder
 from rich.console import Console, ConsoleOptions, RenderResult
 from rich.segment import Segment
 from rich.style import Style
 from typer import Typer
 
-from .diagnostic import Severity
-from .utils import ParseError
+from .diagnostic import Severity, Stream
+from .io import SourceText
+from .utils import Parsed, ParseError
 
 
 _V1_PATTERN: Final = re.compile(
@@ -122,14 +124,14 @@ class LogEntry(Struct, omit_defaults=True):
         """Amends the entry by appending message text and/or system(s).
 
         Args:
-            message (str | None, optional): Message text to be appended, leading '\\n'
-                is implied. Defaults to `None`.
+            message (str | None, optional): Message text to be appended.
+                Defaults to `None`.
             systems (str | Iterable[str] | None, optional): System(s) to be appended.
                 Defaults to `None`.
         """
 
         if message is not None:
-            self.message = f"{self.message}\n{message}"
+            self.message += message
 
         if isinstance(systems, str):
             self.systems = (*self.systems, systems)
@@ -205,15 +207,15 @@ class LogEntry(Struct, omit_defaults=True):
         except ValueError:
             try:
                 timestamp = dateutil_parse(timespec, default=local_time)
-            except ValueError as e:
+            except ValueError:
                 raise ParseError("expected timestamp", pos + 1)
 
         # Match the second system, which contains the level.
         pos = match.end()
         if (match := _SYSTEM_PATTERN.match(text, pos)) is None:
             raise ParseError("expected '[...]'", pos)
-        if (sep := text.rfind("/", pos, match.end())) == -1:
-            raise ParseError("expected '/'", match.end())
+        if (sep := text.rfind("/", pos, match.end(1))) == -1:
+            raise ParseError("expected '/'", match.end(1))
 
         # Accept the second system.
         systems = [text[pos + 1 : sep]]
@@ -221,7 +223,7 @@ class LogEntry(Struct, omit_defaults=True):
 
         # Parse the level.
         try:
-            level = LogLevel[text[sep + 1 : pos].upper()]
+            level = LogLevel[text[sep + 1 : match.end(1)].upper()]
         except KeyError:
             level = LogLevel.UNDEFINED
 
@@ -231,9 +233,82 @@ class LogEntry(Struct, omit_defaults=True):
             pos = match.end()
 
         if not text.startswith(": ", pos):
-            raise ParseError("expected ':'", pos)
+            raise ParseError("expected ': '", pos)
 
         return LogEntry(timestamp, level, text[pos + 2 :], tuple(systems))
+
+
+LogDecoder: Final = Decoder(type=LogEntry)
+"""Cached `msgspec` decoder for `LogEntry` instances."""
+
+
+def parse_logfile(
+    source: Iterator[SourceText],
+    local_time: datetime = datetime.now().astimezone(),
+    format: LogFormat | None = None,
+) -> Stream[Parsed[LogEntry]]:
+    """Parses a logfile.
+
+    Args:
+        source (Iterator[SourceText]): Source to parse.
+        local_time (datetime, optional): Local reference timestamp. Defaults to now.
+        format (LogFormat | None, optional): `LogFormat` to parse as, or `None` to
+            auto-detect. Defaults to `None`.
+
+    Returns:
+        Stream[Parsed[LogEntry]]: Stream of `Parsed[LogEntry]`s and `Diagnostic`s.
+    """
+
+    parser: Callable[[str, datetime], LogEntry | None]
+    last_entry: Parsed[LogEntry]
+
+    # Parse the first entry.
+    for line in source:
+        # Handle format detection.
+        match format := format or LogFormat.detect(line):
+            case LogFormat.V1:
+                parser = LogEntry.parse_v1
+            case LogFormat.V2:
+                parser = LogEntry.parse_v2
+            case LogFormat.JSON:
+                parser = lambda x, y: LogDecoder.decode(x.__str__())  # noqa: E731
+            case _:
+                yield line.warn("unable to detect format")
+                continue
+
+        try:
+            if (entry := parser(line, local_time)) is not None:
+                last_entry = Parsed(line.location, entry)
+                break
+        except ParseError as e:
+            yield line.at(e.offset).warn(e)
+            continue
+        except DecodeError as e:
+            yield line.at(None).warn(e)
+            continue
+
+        yield line.warn("unable to match entry pattern")
+    else:
+        # Input ran out before anything could be parsed.
+        return
+
+    # Parse all remaining lines.
+    for line in source:
+        try:
+            if (entry := parser(line, local_time)) is None:
+                # Line is a continuation of the previous entry.
+                last_entry.value.amend(line)
+                continue
+
+            yield last_entry
+            last_entry = Parsed(line.location, entry)
+        except ParseError as e:
+            yield line.at(e.offset).warn(e)
+        except DecodeError as e:
+            yield line.at(None).warn(e)
+            continue
+
+    yield last_entry
 
 
 app = Typer()

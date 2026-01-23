@@ -10,7 +10,7 @@ from typing import BinaryIO, Final, Literal, Iterable, Iterator, overload, Self,
 from sys import stdin, stdout
 
 
-from .diagnostic import Location, remark
+from .diagnostic import Diagnostic, Location, Note, remark, Severity
 
 
 PIPE_PATH: Final = Path("-")
@@ -20,10 +20,10 @@ PIPE_PATH: Final = Path("-")
 class _InputMemory(mmap.mmap):
     """Extends `mmap.mmap` with peek and readinto."""
 
-    def __init__(self: Self, *args, **kwargs):
+    def __new__(cls, *args, **kwargs):
         """Forwards to the `mmap.mmap` constructor."""
 
-        super().__init__(*args, **kwargs)
+        return super().__new__(cls, *args, **kwargs)
 
     def peek(self: Self, size: int = 0) -> bytes:
         pos = self.tell()
@@ -73,9 +73,7 @@ class BinaryInput(IOBase, BinaryIO):
         else:
             file = self._file = FileIO(filename)
             # FIXME: On Windows, this will throw when file is empty.
-            self._raw = _InputMemory(
-                file.fileno(), 0, prot=mmap.PROT_READ, access=mmap.ACCESS_READ
-            )
+            self._raw = _InputMemory(file.fileno(), 0, access=mmap.ACCESS_READ)
 
         if gzip is False:
             return
@@ -150,6 +148,55 @@ class SourceText(str):
         """Obtains the text."""
 
         return super().__str__()
+
+    def at(self: Self, offset: int | None) -> SourceText:
+        """Obtains an copy of this `SourceText` at a different offset.
+
+        Args:
+            offset (int): Column offset to add, or `None` to remove it.
+        """
+
+        if offset is not None:
+            offset += self.location.column or 1
+
+        return SourceText(self, self.location.at(offset))
+
+    def diag(
+        self: Self,
+        severity: Severity,
+        message: object,
+        notes: Iterable[Note] | None = None,
+    ) -> Diagnostic:
+        """Creates a `Diagnostic` for this `SourceText`."""
+
+        return Diagnostic(
+            severity,
+            str(message),
+            location=self.location,
+            context=self[:-1] if self.endswith("\n") else self,
+            notes=tuple(notes or tuple()),
+        )
+
+    def error(
+        self: Self, message: object, notes: Iterable[Note] | None = None
+    ) -> Diagnostic:
+        """Creates an error `Diagnostic` for this `SourceText`."""
+
+        return self.diag(Severity.Error, message, notes)
+
+    def warn(
+        self: Self, message: object, notes: Iterable[Note] | None = None
+    ) -> Diagnostic:
+        """Creates a warning `Diagnostic` for this `SourceText`."""
+
+        return self.diag(Severity.Warning, message, notes)
+
+    def remark(
+        self: Self, message: object, notes: Iterable[Note] | None = None
+    ) -> Diagnostic:
+        """Creates a remark `Diagnostic` for this `SourceText`."""
+
+        return self.diag(Severity.Remark, message, notes)
 
 
 def _split_chunks(input: Iterator[str]) -> Iterator[str]:
@@ -344,7 +391,7 @@ class TextInput(TextIO):
 
     def __next__(self: Self) -> SourceText:
         location = self.location
-        text = self._text.__next__()
+        text = next(self._text)
         self._line += 1
         self._column = 1
         return SourceText(text, location)

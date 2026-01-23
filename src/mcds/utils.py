@@ -1,11 +1,18 @@
-from datetime import datetime
-from gzip import GzipFile
-from io import BufferedReader, BufferedWriter, TextIOWrapper, UnsupportedOperation
-from mcds.diagnostic import Location, remark, PIPE_PATH
 from pathlib import Path
-import sys
-from typing import BinaryIO, Final, Iterable, Iterator, Self, TextIO
+from typing import Generic, Iterator, Self, TypeVar
 from zoneinfo import ZoneInfo
+
+from msgspec import Struct
+
+from .diagnostic import Location
+
+
+T = TypeVar("T")
+
+
+class Parsed(Generic[T], Struct):
+    location: Location
+    value: T
 
 
 class ParseError(ValueError):
@@ -17,15 +24,6 @@ class ParseError(ValueError):
 
 
 TZ_UTC = ZoneInfo("UTC")
-
-
-def make_utc(dt: datetime, local_timezone: ZoneInfo) -> datetime:
-    """Converts a datetime value to UTC given a local timezone."""
-
-    if dt.tzinfo is not None:
-        return dt.astimezone(TZ_UTC)
-
-    return dt.replace(tzinfo=local_timezone).astimezone(TZ_UTC)
 
 
 def find_instances(root: Path, recursive: bool = True) -> Iterator[Path]:

@@ -1,10 +1,18 @@
-from mcds.diagnostic import *
-from mcds.logs import app as logs_app
+"""Main entry point for the command line utility."""
+
 from sys import exit
-from typer import Option, Typer
 from typing import Annotated
 
-from pathlib import Path
+from typer import Option, Typer
+
+from .diagnostic import (
+    DIAGNOSTIC_LEVEL,
+    DIAGNOSTIC_LEVEL_QUIET,
+    ERROR_COUNT,
+    Severity,
+    STDERR,
+)
+from .logs import app as logs_app
 
 app = Typer(
     short_help="Minecraft Server DataSet Utility.",
@@ -25,7 +33,6 @@ def _callback(
         Option(
             "--no-warnings",
             "-w",
-            callback=lambda x: suppress_warnings(x),
             help="Suppresses warnings and remarks in the output.",
         ),
     ] = False,
@@ -34,11 +41,16 @@ def _callback(
         Option(
             "--quiet",
             "-q",
-            callback=lambda x: make_quiet(x),
             help="Suppresses all optional console output.",
         ),
     ] = False,
 ):
+    if quiet:
+        DIAGNOSTIC_LEVEL.set(DIAGNOSTIC_LEVEL_QUIET)
+        STDERR.quiet = True
+    elif no_warnings:
+        DIAGNOSTIC_LEVEL.set(Severity.Error)
+
     pass
 
 
@@ -49,6 +61,6 @@ def main():
         if e.code != 0:
             exit(e.code)
 
-        # Consider non-zero error_counter to indicate a run failure regardless.
-        num_errors = ERROR_COUNT.get()
-        exit(0 if num_errors == 0 else 1)
+    # Check for non-zero ERROR_COUNT to indicate a run failure regardless.
+    num_errors = ERROR_COUNT.get()
+    exit(0 if num_errors == 0 else 1)

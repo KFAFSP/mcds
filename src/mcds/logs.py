@@ -4,15 +4,15 @@ from mcds.diagnostic import (
     check,
     Diagnostic,
     error,
-    Location,
     Severity,
     STDERR,
+    Stream,
     remark,
     warn,
 )
-from mcds.utils import find_instances, make_utc, TZ_UTC
-from mcds.logs2 import LogLevel, LogEntry, LogFormat
-from mcds.io import BinaryOutput, PIPE_PATH, SourceText, TextInput
+from mcds.utils import find_instances, TZ_UTC, Parsed
+from mcds.logs2 import LogLevel, LogEntry, LogFormat, parse_logfile
+from mcds.io import BinaryOutput, PIPE_PATH, TextInput
 import msgspec
 from pathlib import Path
 import re
@@ -20,80 +20,8 @@ from rich.console import Console
 from rich.progress import track
 from rich.status import Status
 from typer import Argument, BadParameter, Option, Typer
-from typing import Annotated, Callable, Iterable, Iterator
+from typing import Annotated, Iterable, Iterator
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-
-
-LogSource = Iterator[tuple[Location, LogEntry] | Diagnostic]
-
-
-def parse_logfile(
-    log: Iterator[SourceText],
-    local_time: datetime,
-    format: LogFormat | None = None,
-) -> LogSource:
-    """Parses a logfile.
-
-    Args:
-        log         Logfile text reader.
-        format      LogFormat, or None to detect it automatically.
-        today       Current date to which the entries are relative (optional).
-
-    Yields:
-        LogEntry    Parsed entry.
-        Diagnostic  Diagnostic message generated during parsing.
-    """
-
-    parser: Callable[[str, datetime], LogEntry | None] | None = None
-    last: tuple[Location, LogEntry] | None = None
-
-    # Parse all lines in the logfile.
-    for line in log:
-        # Determine the appropriate parser, if not done already.
-        if parser is None:
-            match (format := format or LogFormat.detect(line)):
-                case LogFormat.V1:
-                    parser = LogEntry.parse_v1
-                case LogFormat.V2:
-                    parser = LogEntry.parse_v2
-                case LogFormat.JSON:
-                    parser = lambda x, y: msgspec.json.decode(line.text, type=LogEntry)
-                case _:
-                    yield Diagnostic(
-                        Severity.Error,
-                        "unable to detect format",
-                        location=line.location.at(1),
-                        context=line,
-                    )
-                    continue
-
-        try:
-            # Parse the next entry and yield the last one.
-            if (entry := parser(line, local_time)) is not None:
-                if last is not None:
-                    yield last
-                last = (line.location, entry)
-            elif last is None:
-                # If no entry was parsed yet, we're losing data.
-                yield Diagnostic(
-                    Severity.Error,
-                    "unable to match entry pattern",
-                    location=line.location.at(1),
-                    context=line,
-                )
-            else:
-                # Current line is a continuation of the last entry.
-                last[1].amend(line)
-        except Exception as e:
-            yield Diagnostic(
-                Severity.Error,
-                f"failed to parse entry: {e}",
-                location=line.location,
-                context=line,
-            )
-
-    if last is not None:
-        yield last
 
 
 def collect(
@@ -103,7 +31,7 @@ def collect(
     exclude: re.Pattern | None = None,
     recursive: bool = False,
     format: LogFormat | None = None,
-) -> Iterator[Path | tuple[Location, LogEntry] | Diagnostic]:
+) -> Stream[Path | Parsed[LogEntry]]:
     """Collects log entries.
 
     Args:
@@ -225,7 +153,18 @@ def _parse_regex(s: str) -> re.Pattern:
         raise BadParameter(f"'{s!r}' is not a valid regular expression: {e}")
 
 
+def _parse_level(s: str) -> LogLevel:
+    try:
+        return LogLevel[s.upper()]
+    except KeyError:
+        raise BadParameter(
+            f"'{s!r}' is not one of {', '.join(map(lambda x: x.name, LogLevel))}"
+        )
+
+
 _ISO_FORMATS = [
+    "%Y",
+    "%Y-%m",
     "%Y-%m-%d",
     "%Y-%m-%dT%H:%M:%S",
     "%Y-%m-%dT%H:%M:%S%Z",
@@ -259,9 +198,9 @@ def _stats(
 
         STDERR.print(f"   count: {count}")
         if count > 0:
-            STDERR.print(f"  oldest: {oldest.isoformat(" ")}")
+            STDERR.print(f"  oldest: {oldest.isoformat(' ')}")
             STDERR.print(
-                f"  newest: {newest.isoformat(" ")} ({(newest - oldest).days} days later)"
+                f"  newest: {newest.isoformat(' ')} ({(newest - oldest).days} days later)"
             )
         STDERR.print("")
 
@@ -287,7 +226,7 @@ def _stats(
 
     # Print a total.
     if num_entries > 0:
-        STDERR.print(f"total:")
+        STDERR.print("total:")
         STDERR.print(f"  {num_entries} entry(s)", highlight=False)
         if num_instances > 0:
             STDERR.print(f"  {num_instances} instance(s)", highlight=False)
@@ -343,9 +282,7 @@ def _main(
             help="Timezone in which to interpret local timestamps.",
             rich_help_panel="In- and Output",
         ),
-    ] = datetime.now()
-    .astimezone()
-    .tzname(),  # type: ignore
+    ] = datetime.now().astimezone().tzname(),  # type: ignore
     exclude: Annotated[
         re.Pattern | None,
         Option(
@@ -376,11 +313,12 @@ def _main(
         ),
     ] = None,
     severity: Annotated[
-        LogLevel,
+        int,  # BUG: If this is set to LogLevel, typer breaks it!
         Option(
             "--severity",
             "-S",
-            metavar="-1..6",
+            metavar="LEVEL",
+            parser=_parse_level,
             help="Filters for a minimum severity level.",
             rich_help_panel="Filtering",
         ),
@@ -392,6 +330,7 @@ def _main(
             "-A",
             help="Filters for timestamps after an inclusive instant.",
             formats=_ISO_FORMATS,
+            callback=lambda x: x.astimezone() if x.tzinfo is None else x,
             metavar="ISO-8601",
             rich_help_panel="Filtering",
         ),
@@ -403,6 +342,7 @@ def _main(
             "-B",
             help="Filters for timestamps before an inclusive instant.",
             formats=_ISO_FORMATS,
+            callback=lambda x: x.astimezone() if x.tzinfo is None else x,
             metavar="ISO-8601",
             rich_help_panel="Filtering",
         ),
@@ -440,24 +380,14 @@ def _main(
         stdout.print_json(data=msgspec.json.schema(LogEntry))
         return
 
-    # Convert --after and --before to UTC.
-    try:
-        after = make_utc(after, timezone)
-    except Exception as e:
-        raise BadParameter(f"unable to convert to UTC: {e}", param_hint="--after")
-    try:
-        before = make_utc(before, timezone)
-    except Exception as e:
-        raise BadParameter(f"unable to convert to UTC: {e}", param_hint="--before")
-
     # Validate the input in recursive mode to prevent footguns.
     if recursive:
         if len(inputs) > 1:
-            raise BadParameter(f"--recursive requires single input", param_hint="INPUT")
+            raise BadParameter("--recursive requires single input", param_hint="INPUT")
 
         if not inputs[0].is_dir():
             raise BadParameter(
-                f"--recursive requires an input directory", param_hint="INPUT"
+                "--recursive requires an input directory", param_hint="INPUT"
             )
 
     def filter(entry: LogEntry) -> bool:
@@ -503,8 +433,8 @@ def _main(
                     yield item
                     continue
 
-                if filter(item[1]):
-                    yield item[1]
+                if filter(item.value):
+                    yield item.value
 
         if instance is not None:
             instance.stop()
