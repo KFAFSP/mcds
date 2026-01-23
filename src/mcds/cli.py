@@ -25,8 +25,17 @@ def _callback(
         Option(
             "--no-warnings",
             "-w",
-            callback=lambda x: DIAGNOSTIC_LEVEL.set(Severity.Error),
+            callback=lambda x: suppress_warnings(x),
             help="Suppresses warnings and remarks in the output.",
+        ),
+    ] = False,
+    quiet: Annotated[
+        bool,
+        Option(
+            "--quiet",
+            "-q",
+            callback=lambda x: make_quiet(x),
+            help="Suppresses all optional console output.",
         ),
     ] = False,
 ):

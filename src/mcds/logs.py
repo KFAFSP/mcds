@@ -1,28 +1,27 @@
 import codecs
 from datetime import datetime, date, time
-from dateutil.parser import parse as dateutil_parse
-from enum import IntEnum, StrEnum
 from mcds.diagnostic import (
     check,
     Diagnostic,
-    emit,
     error,
     Location,
+    PIPE_PATH,
     Severity,
     STDERR,
-    STDOUT,
+    remark,
     warn,
 )
-from mcds.utils import *
+from mcds.utils import find_instances, make_utc, TZ_UTC
 from mcds.logs2 import LogLevel, LogEntry, LogFormat
+from mcds.io import BinaryOutput, SourceText, TextInput
 import msgspec
 from pathlib import Path
-from pydantic import BaseModel
 import re
+from rich.console import Console
 from rich.progress import track
 from rich.status import Status
 from typer import Argument, BadParameter, Option, Typer
-from typing import Annotated, Callable, Final, Iterable, Iterator, Self, TextIO
+from typing import Annotated, Callable, Iterable, Iterator
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
@@ -30,7 +29,7 @@ LogSource = Iterator[tuple[Location, LogEntry] | Diagnostic]
 
 
 def parse_logfile(
-    log: LineSource,
+    log: Iterator[SourceText],
     local_time: datetime,
     format: LogFormat | None = None,
 ) -> LogSource:
@@ -50,7 +49,7 @@ def parse_logfile(
     last: tuple[Location, LogEntry] | None = None
 
     # Parse all lines in the logfile.
-    for location, line in log:
+    for line in log:
         # Determine the appropriate parser, if not done already.
         if parser is None:
             match (format := format or LogFormat.detect(line)):
@@ -59,12 +58,12 @@ def parse_logfile(
                 case LogFormat.V2:
                     parser = LogEntry.parse_v2
                 case LogFormat.JSON:
-                    parser = lambda x, y: msgspec.json.decode(line, type=LogEntry)
+                    parser = lambda x, y: msgspec.json.decode(line.text, type=LogEntry)
                 case _:
                     yield Diagnostic(
                         Severity.Error,
                         "unable to detect format",
-                        location=location.at(1),
+                        location=line.location.at(1),
                         context=line,
                     )
                     continue
@@ -74,13 +73,13 @@ def parse_logfile(
             if (entry := parser(line, local_time)) is not None:
                 if last is not None:
                     yield last
-                last = (location, entry)
+                last = (line.location, entry)
             elif last is None:
                 # If no entry was parsed yet, we're losing data.
                 yield Diagnostic(
                     Severity.Error,
                     "unable to match entry pattern",
-                    location=location.at(1),
+                    location=line.location.at(1),
                     context=line,
                 )
             else:
@@ -90,7 +89,7 @@ def parse_logfile(
             yield Diagnostic(
                 Severity.Error,
                 f"failed to parse entry: {e}",
-                location=location,
+                location=line.location,
                 context=line,
             )
 
@@ -196,7 +195,7 @@ def collect(
         return
 
     # Process the input file.
-    with InputFile(input, encoding=encoding, errors="ignore") as log:
+    with TextInput(input, encoding=encoding, errors="ignore") as log:
         yield from parse_logfile(log, format=format, local_time=local_time)
 
 
@@ -438,7 +437,8 @@ def _main(
 ):
     # Handle --schema option.
     if schema:
-        STDOUT.print_json(data=msgspec.json.schema(LogEntry))
+        stdout = Console()
+        stdout.print_json(data=msgspec.json.schema(LogEntry))
         return
 
     # Convert --after and --before to UTC.
@@ -494,6 +494,7 @@ def _main(
                 ),
                 f"in '{input}'",
                 console=STDERR,
+                transient=True,
             ):
                 if isinstance(item, Path):
                     if instance is not None:
@@ -517,7 +518,12 @@ def _main(
 
         _stats(ingest())
     elif recursive:
-        file: TextIO | None = None
+        if output == PIPE_PATH:
+            raise BadParameter(
+                "--recursive requires an output directory", param_hint="--output"
+            )
+
+        file: BinaryOutput | None = None
 
         global num_instances
         num_instances = 0
@@ -526,12 +532,12 @@ def _main(
         if gzip:
             suffix += ".gz"
 
-        def open(instance: Path) -> TextIO:
+        def open(instance: Path) -> BinaryOutput:
             global num_instances
             num_instances += 1
             path = output / instance.with_name(f"{instance.name}.{suffix}")
             path.parent.mkdir(parents=True, exist_ok=True)
-            return OutputFile(path, gzip=gzip)
+            return BinaryOutput(path, gzip=gzip)
 
         try:
             for item in ingest():
@@ -544,8 +550,8 @@ def _main(
                 if file is None:
                     continue
 
-                file.buffer.write(encoder.encode(item))
-                file.buffer.write(b"\n")
+                file.write(encoder.encode(item))
+                file.write(b"\n")
         except Exception as e:
             error(e, exit=1)
         finally:
@@ -555,12 +561,12 @@ def _main(
         STDERR.print(f"processed {num_instances} instance(s)", highlight=False)
     else:
         try:
-            with OutputFile(output, gzip=gzip) as file:
+            with BinaryOutput(output, gzip=gzip) as file:
                 for item in ingest():
                     if isinstance(item, Path):
                         continue
 
-                    file.buffer.write(encoder.encode(item))
-                    file.buffer.write(b"\n")
+                    file.write(encoder.encode(item))
+                    file.write(b"\n")
         except Exception as e:
             error(e, exit=1)

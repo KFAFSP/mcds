@@ -88,7 +88,7 @@ class Location(Struct, omit_defaults=True):
     def __str__(self: Self) -> str:
         result: str
         if (file := self.file) != PIPE_PATH:
-            result = relative_to_cwd(file).__str__()
+            result = file.name
         else:
             result = _STDIN.text
 
@@ -185,9 +185,6 @@ class Diagnostic(Struct, omit_defaults=True):
             yield _NEWLINE
 
 
-STDOUT: Final[Console] = Console()
-"""Rich console that writes to sys.stdout."""
-
 STDERR: Final[Console] = Console(stderr=True)
 """Rich console that writes to sys.stderr."""
 
@@ -201,6 +198,22 @@ DIAGNOSTIC_LEVEL: Final[ContextVar[Severity | int]] = ContextVar(
 
 DIAGNOSTIC_LEVEL_QUIET: Final = 100
 """Value for DIAGNOSTIC_LEVEL that suppresses all diagnostics."""
+
+
+def suppress_warnings(value: bool = True):
+    if not value:
+        return
+
+    DIAGNOSTIC_LEVEL.set(Severity.Error)
+
+
+def make_quiet(value: bool = True):
+    if not value:
+        return
+
+    DIAGNOSTIC_LEVEL.set(DIAGNOSTIC_LEVEL_QUIET)
+    STDERR.quiet = True
+
 
 DiagnosticHandler = Callable[[Diagnostic], bool]
 """Type of a diagnostic handler function."""
