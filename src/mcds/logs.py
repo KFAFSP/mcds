@@ -1,159 +1,334 @@
-import codecs
-from datetime import datetime, date, time
-from mcds.diagnostic import (
-    check,
-    Diagnostic,
-    error,
-    Severity,
-    STDERR,
-    Stream,
-    remark,
-    warn,
-)
-from mcds.utils import find_instances, TZ_UTC, Parsed
-from mcds.logs2 import LogLevel, LogEntry, LogFormat, parse_logfile
-from mcds.io import BinaryOutput, PIPE_PATH, TextInput
-import msgspec
+"""Models Minecraft server logfiles."""
+
+from datetime import datetime, time, tzinfo
+from enum import IntEnum, StrEnum
 from pathlib import Path
 import re
-from rich.console import Console
+from stat import S_ISDIR
+from typing import Annotated, Callable, Final, Iterable, Iterator, Self
+
+from dateutil.parser import parse as dateutil_parse
+from msgspec import DecodeError, Meta, Struct
+from msgspec.json import Decoder, Encoder, schema as msgspec_schema
+from rich.console import Console, ConsoleOptions, RenderResult
 from rich.progress import track
-from rich.status import Status
+from rich.segment import Segment
+from rich.style import Style
 from typer import Argument, BadParameter, Option, Typer
-from typing import Annotated, Iterable, Iterator
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from .diagnostic import check, error, Severity, STDERR, Stream, warn
+from .io import BinaryOutput, PIPE_PATH, SourceText, TextInput
+from .utils import (
+    encoding_callback,
+    find_instances,
+    ISO8601_FORMATS,
+    Parsed,
+    ParseError,
+    regex_parser,
+    TZ_UTC,
+    tzinfo_parser,
+)
 
 
-def collect(
-    input: Path,
-    timezone: ZoneInfo,
-    encoding: str = "iso8859-3",
-    exclude: re.Pattern | None = None,
-    recursive: bool = False,
-    format: LogFormat | None = None,
-) -> Stream[Path | Parsed[LogEntry]]:
-    """Collects log entries.
+_V1_PATTERN: Final = re.compile(
+    r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) \[([^\]]+)\] (.*)$",
+    re.M,
+)
+_SYSTEM_PATTERN: Final = re.compile(r"\[([^\]]*)\]\s*")
 
-    Args:
-        input       Search path.
-        encoding    Text encoding.
-        timezone    Local timezone for normalization to UTC.
-        exclude     Regular expression matched against filenames to exclude.
-        recursive   Whether to recursively search for server instances.
-        format      Expected input format, defaults to autodetection.
 
-    Yields:
-        Path        Found an instance, given relative to input.
-        LogEntry    Parsed entry.
-        Diagnostic  Diagnostic message generated during parsing.
+class LogLevel(IntEnum):
+    """Represents the ordered severity level of a log message.
+
+    Levels of higher priority are assigned higher integer values, with the
+    special `UNDEFINED` level being assigned 100 so that it will appear in all
+    filters.
     """
 
-    # Handle collecting from instance directories.
-    if input.is_dir():
-        found_instance = False
-        for instance in find_instances(input, recursive):
-            found_instance = True
-            yield instance.relative_to(input)
+    UNDEFINED = 100
+    """Assigned to entries without a discernable level."""
 
-            if (v1_log := instance / "server.log").is_file():
-                yield from collect(
-                    v1_log,
-                    encoding=encoding,
-                    timezone=timezone,
-                    exclude=exclude,
-                    format=LogFormat.V1,
-                )
-            elif (v2_logs := instance / "logs").is_dir():
-                for daily_log in sorted(v2_logs.glob("????-??-??-*.log.gz")):
-                    yield from collect(
-                        daily_log,
-                        encoding=encoding,
-                        timezone=timezone,
-                        exclude=exclude,
-                        format=LogFormat.V2,
-                    )
+    FATAL = 6
+    ERROR = 5
+    SEVERE = 4
+    WARNING = 3
+    WARN = 3
+    INFO = 2
+    TRACE = 1
+    DEBUG = 0
 
-                if (latest := v2_logs / "latest.log").is_file():
-                    yield from collect(
-                        latest,
-                        encoding=encoding,
-                        timezone=timezone,
-                        exclude=exclude,
-                        format=LogFormat.V2,
-                    )
-            else:
-                yield Diagnostic(
-                    Severity.Warning,
-                    f"no logs found in instance '{instance}'",
-                )
+    @property
+    def severity(self: Self) -> Severity:
+        """Converts the `LogLevel` to a diagnostic `Severity`."""
 
-        if not found_instance and not recursive:
-            if not recursive:
-                yield Diagnostic(
-                    Severity.Error,
-                    f"'{input}' is not a Minecraft server instance",
-                )
-        return
+        if self >= LogLevel.SEVERE:
+            return Severity.Error
 
-    # Handle exclusion and detect relative start date.
-    local_time: datetime = datetime.combine(date.today(), time(), timezone)
-    if input == PIPE_PATH:
-        pass
-    elif input.is_file():
-        if exclude and any(exclude.finditer(input.__str__())):
-            remark(f"skipping excluded file '{input}'")
-            return
+        if self == LogLevel.WARNING:
+            return Severity.Warning
 
-        local_time = datetime.combine(
-            date.fromtimestamp(input.stat().st_mtime),
-            local_time.time(),
-            local_time.tzinfo,
-        )
+        return Severity.Remark
+
+    @classmethod
+    def _missing_(cls, value) -> "LogLevel":
+        if isinstance(value, str):
+            return LogLevel[value.upper()]
+
+        raise TypeError(f"cannot parse {value!r} as LogLevel")
+
+    def __str__(self: Self) -> str:
+        return self.name
+
+    def __rich_console__(
+        self: Self, console: Console, options: ConsoleOptions
+    ) -> RenderResult:
+        style = {
+            LogLevel.UNDEFINED: Style(color="cyan", bold=True),
+            LogLevel.FATAL: Style(color="red", bold=True),
+            LogLevel.ERROR: Style(color="red", bold=True),
+            LogLevel.SEVERE: Style(color="red"),
+            LogLevel.WARNING: Style(color="magenta"),
+            LogLevel.INFO: Style(color="blue"),
+            LogLevel.TRACE: Style(color="cyan"),
+            LogLevel.DEBUG: Style(color="cyan"),
+        }[self]
+        yield Segment(self.name, style)
+
+
+class LogFormat(StrEnum):
+    """Distinguishes the formats of Minecraft server logfiles."""
+
+    V1 = "v1"
+    V2 = "v2"
+    JSON = "json"
+
+    @classmethod
+    def detect(cls, line: str) -> LogFormat | None:
+        """Detects the `LogFormat` from a line of text."""
+
+        if line[0].isdecimal():
+            return LogFormat.V1
+        elif line.startswith("["):
+            return LogFormat.V2
+        elif line.startswith("{"):
+            return LogFormat.JSON
+        else:
+            return None
+
+
+class LogEntry(Struct, omit_defaults=True):
+    """Represents an entry in a Minecraft server logfile."""
+
+    timestamp: Annotated[datetime, Meta(tz=True)]
+    """Timestamp of the entry, with UTC offset."""
+    level: LogLevel
+    """LogLevel indicating the severity."""
+    message: str
+    """Message text."""
+    systems: tuple[str, ...] = ()
+    """Hierarchy of logging systems involved (optional)."""
+
+    def amend(
+        self: Self,
+        message: str | None = None,
+        systems: str | Iterable[str] | None = None,
+    ):
+        """Amends the entry by appending message text and/or system(s).
+
+        Args:
+            message (str | None, optional): Message text to be appended.
+                Defaults to `None`.
+            systems (str | Iterable[str] | None, optional): System(s) to be appended.
+                Defaults to `None`.
+        """
+
+        if message is not None:
+            self.message += message
+
+        if isinstance(systems, str):
+            self.systems = (*self.systems, systems)
+        elif systems is not None:
+            self.systems = (*self.systems, *systems)
+
+    @classmethod
+    def parse_v1(cls, text: str, local_time: datetime) -> "LogEntry | None":
+        """Parses a `LogEntry` in the V1 format.
+
+        Args:
+            text (str): Text to parse.
+            local_time (datetime): Local reference timestamp.
+
+        Returns:
+            LogEntry | None: Parsed entry, or `None` if `text` does not appear to be a
+                V1 entry.
+
+        Raises:
+            ParseError: Error parsing fields of the entry.
+        """
+
+        # Try to match the entry pattern.
+        if (match := _V1_PATTERN.match(text)) is None:
+            return None
+
+        # Parse the timestamp.
         try:
-            local_time = datetime.combine(
-                date.fromisoformat(input.name[:10]),
-                local_time.time(),
-                local_time.tzinfo,
+            timestamp = datetime.fromisoformat(match.group(1))
+            if timestamp.tzinfo is None:
+                timestamp = timestamp.replace(tzinfo=local_time.tzinfo)
+        except ValueError:
+            raise ParseError("expected timestamp", 0)
+
+        # Parse the level.
+        try:
+            level = LogLevel[match.group(2).upper()]
+        except KeyError:
+            level = LogLevel.UNDEFINED
+
+        return LogEntry(timestamp, level, match.group(3))
+
+    @classmethod
+    def parse_v2(cls, text: str, local_time: datetime) -> "LogEntry | None":
+        """Parses a `LogEntry` in the V2 format.
+
+        Args:
+            text (str): Text to parse.
+            local_time (datetime): Local reference timestamp.
+
+        Returns:
+            LogEntry | None: Parsed entry, or `None` if `text` does not appear to be a
+                V2 entry.
+
+        Raises:
+            ParseError: Error parsing fields of the entry.
+        """
+
+        pos: int = 0
+
+        # Try to match the first system, which contains the timestamp.
+        if (match := _SYSTEM_PATTERN.match(text, pos)) is None:
+            return None
+        timespec = match.group(1)
+
+        # Parse the timestamp, trying the fast, then the lenient parser.
+        # Failure to parse a timestamp results in an Exception!
+        timestamp: datetime
+        try:
+            timestamp = datetime.combine(
+                local_time.date(), time.fromisoformat(timespec), local_time.tzinfo
             )
-        except Exception:
-            pass
+        except ValueError:
+            try:
+                timestamp = dateutil_parse(timespec, default=local_time)
+            except ValueError:
+                raise ParseError("expected timestamp", pos + 1)
+
+        # Match the second system, which contains the level.
+        pos = match.end()
+        if (match := _SYSTEM_PATTERN.match(text, pos)) is None:
+            raise ParseError("expected '[...]'", pos)
+        if (sep := text.rfind("/", pos, match.end(1))) == -1:
+            raise ParseError("expected '/'", match.end(1))
+
+        # Accept the second system.
+        systems = [text[pos + 1 : sep]]
+        pos = match.end()
+
+        # Parse the level.
+        try:
+            level = LogLevel[text[sep + 1 : match.end(1)].upper()]
+        except KeyError:
+            level = LogLevel.UNDEFINED
+
+        # Consume the rest of the systems.
+        while (match := _SYSTEM_PATTERN.match(text, pos)) is not None:
+            systems.append(match.group(1))
+            pos = match.end()
+
+        if not text.startswith(": ", pos):
+            raise ParseError("expected ': '", pos)
+
+        return LogEntry(timestamp, level, text[pos + 2 :], tuple(systems))
+
+
+LogDecoder: Final = Decoder(type=LogEntry)
+"""Cached `msgspec` decoder for `LogEntry` instances."""
+LogEncoder: Final = Encoder()
+"""Cached `msgsüec` encoder for `LogEntry` instances."""
+
+
+def parse_logfile(
+    source: Iterator[SourceText],
+    local_time: datetime = datetime.now().astimezone(),
+    format: LogFormat | None = None,
+) -> Stream[Parsed[LogEntry]]:
+    """Parses a logfile.
+
+    Args:
+        source (Iterator[SourceText]): Source to parse.
+        local_time (datetime, optional): Local reference timestamp. Defaults to now.
+        format (LogFormat | None, optional): `LogFormat` to parse as, or `None` to
+            auto-detect. Defaults to `None`.
+
+    Returns:
+        Stream[Parsed[LogEntry]]: Stream of `Parsed[LogEntry]`s and `Diagnostic`s.
+    """
+
+    parser: Callable[[str, datetime], LogEntry | None]
+    last_entry: Parsed[LogEntry]
+
+    # Parse the first entry.
+    for line in source:
+        # Handle format detection.
+        match format := format or LogFormat.detect(line):
+            case LogFormat.V1:
+                parser = LogEntry.parse_v1
+            case LogFormat.V2:
+                parser = LogEntry.parse_v2
+            case LogFormat.JSON:
+                parser = lambda x, y: LogDecoder.decode(x.__str__())  # noqa: E731
+            case _:
+                yield line.warn("unable to detect format")
+                continue
+
+        try:
+            if (entry := parser(line, local_time)) is not None:
+                last_entry = Parsed(line.location, entry)
+                break
+        except ParseError as e:
+            yield line.at(e.offset).warn(e)
+            continue
+        except DecodeError as e:
+            yield line.at(None).warn(e)
+            continue
+
+        yield line.warn("unable to match entry pattern")
     else:
-        yield Diagnostic(Severity.Error, f"file '{input}' does not exist")
+        # Input ran out before anything could be parsed.
         return
 
-    # Process the input file.
-    with TextInput(input, encoding=encoding, errors="ignore") as log:
-        yield from parse_logfile(log, format=format, local_time=local_time)
+    # Parse all remaining lines.
+    for line in source:
+        try:
+            if (entry := parser(line, local_time)) is None:
+                # Line is a continuation of the previous entry.
+                last_entry.value.amend(line)
+                continue
+
+            yield last_entry
+            last_entry = Parsed(line.location, entry)
+        except ParseError as e:
+            yield line.at(e.offset).warn(e)
+        except DecodeError as e:
+            yield line.at(None).warn(e)
+            continue
+
+    yield last_entry
 
 
-app = Typer()
-
-
-def _is_encoding(s: str) -> str:
-    try:
-        codecs.lookup(s)
+def level_parser(s: str | LogLevel) -> LogLevel:
+    if isinstance(s, LogLevel):
         return s
-    except LookupError:
-        raise BadParameter(f"unknown encoding '{s}'")
 
-
-def _parse_tzinfo(s: str) -> ZoneInfo:
-    try:
-        return ZoneInfo(s)
-    except ValueError:
-        raise BadParameter(f"'{s}' is not a valid timezone key")
-    except ZoneInfoNotFoundError:
-        raise BadParameter(f"unknown timezone '{s}'")
-
-
-def _parse_regex(s: str) -> re.Pattern:
-    try:
-        return re.compile(s, re.M | re.U)
-    except Exception as e:
-        raise BadParameter(f"'{s!r}' is not a valid regular expression: {e}")
-
-
-def _parse_level(s: str) -> LogLevel:
     try:
         return LogLevel[s.upper()]
     except KeyError:
@@ -162,74 +337,126 @@ def _parse_level(s: str) -> LogLevel:
         )
 
 
-_ISO_FORMATS = [
-    "%Y",
-    "%Y-%m",
-    "%Y-%m-%d",
-    "%Y-%m-%dT%H:%M:%S",
-    "%Y-%m-%dT%H:%M:%S%Z",
-    "%Y-%m-%dT%H:%M:%S%z",
-    "%Y-%m-%d %H:%M:%S",
-    "%Y-%m-%d %H:%M:%S%Z",
-    "%Y-%m-%d %H:%M:%S%z",
-]
+DEFAULT_ENCODING = "iso8859-3"
+"""Default input text encoding for the logfiles."""
 
 
-def _stats(
-    input: Iterable[Path | LogEntry],
-):
-    num_instances = 0
-    num_entries = 0
-
-    # Begin a new stat block.
-    instance: Path | None = None
-    global count, oldest, newest
-    count = 0
-    oldest = datetime.max.replace(tzinfo=TZ_UTC)
-    newest = datetime.min.replace(tzinfo=TZ_UTC)
-
-    def emit_stats():
-        global count, oldest, newest
-
-        if count == 0 and instance is None:
+def _collect(
+    input: Path,
+    encoding: str,
+    timezone: tzinfo,
+    format: LogFormat | None,
+) -> Iterator[LogEntry]:
+    if input != PIPE_PATH:
+        try:
+            stat = input.stat()
+        except FileNotFoundError:
+            error(f"file '{input}' does not exist")
             return
-        if instance is not None:
-            STDERR.print(f"instance '{instance}':")
 
-        STDERR.print(f"   count: {count}")
-        if count > 0:
-            STDERR.print(f"  oldest: {oldest.isoformat(' ')}")
-            STDERR.print(
-                f"  newest: {newest.isoformat(' ')} ({(newest - oldest).days} days later)"
-            )
-        STDERR.print("")
+        # Handle directory (instance) inputs first.
+        if S_ISDIR(stat.st_mode):
+            if (logfile := input / "server.log").is_file():
+                format = format or LogFormat.V1
+                yield from _collect(
+                    logfile, encoding=encoding, timezone=timezone, format=format
+                )
+                return
+            elif (logdir := input / "logs").is_dir():
+                format = format or LogFormat.V2
+                for daily in sorted(logdir.glob("????-??-??-?.log.gz")):
+                    yield from _collect(
+                        daily, encoding=encoding, timezone=timezone, format=format
+                    )
 
-        count = 0
-        oldest = datetime.max.replace(tzinfo=TZ_UTC)
-        newest = datetime.min.replace(tzinfo=TZ_UTC)
+                if (latest := logdir / "latest.log").is_file():
+                    yield from _collect(
+                        latest, encoding=encoding, timezone=timezone, format=format
+                    )
+                return
+            else:
+                warn(f"no logs found in instance '{input}'")
+                return
 
-    for item in input:
-        if isinstance(item, Path):
-            emit_stats()
-            instance = item
-            num_instances += 1
-            continue
+        if stat.st_size == 0:
+            # Avoid attempting to open empty files, which is a workaround for the mmap
+            # bug on Windows platforms.
+            return
 
-        num_entries += 1
+        # Infer the local time the entries are relative to.
+        local_time = datetime.fromtimestamp(stat.st_mtime).astimezone(timezone)
+        try:
+            local_time = datetime.fromisoformat(input.name[0:10]).astimezone(timezone)
+        except ValueError:
+            pass
+    else:
+        local_time = datetime.now().astimezone()
 
-        # Update the current stat block.
-        count += 1
-        oldest = min(oldest, item.timestamp)
-        newest = max(newest, item.timestamp)
+    with TextInput(input, encoding=encoding, errors="keep") as file:
+        for entry in check(parse_logfile(file, local_time=local_time, format=format)):
+            yield entry.value
 
-    emit_stats()
 
-    # Print a total.
-    if num_entries > 0:
-        STDERR.print("total:")
-        STDERR.print(f"  {num_entries} entry(s)", highlight=False)
-        if num_instances > 0:
-            STDERR.print(f"  {num_instances} instance(s)", highlight=False)
+_PATH: Final = Style(color="green")
+_NUMBER: Final = Style(color="cyan", bold=True)
+
+
+class _Stats(Struct):
+    count: int = 0
+    oldest: datetime = datetime.max.replace(tzinfo=TZ_UTC)
+    newest: datetime = datetime.min.replace(tzinfo=TZ_UTC)
+    instance: Path | None = None
+
+    def accept(self: Self, entry: LogEntry):
+        self.count += 1
+        self.oldest = min(self.oldest, entry.timestamp)
+        self.newest = max(self.newest, entry.timestamp)
+
+    def print(self: Self, console: Console):
+        if self.instance is not None:
+            console.print(f"instance: '{self.instance}'")
+        console.print(f"   count: {self.count}")
+        if self.count > 0:
+            span_days = (self.newest - self.oldest).days
+            console.print(f"  oldest: {self.oldest.isoformat(' ')}")
+            console.print(f"  newest: {self.newest.isoformat(' ')} ({span_days} days)")
+
+    def __iadd__(self: Self, stats: _Stats) -> "_Stats":
+        self.count += stats.count
+        self.oldest = min(self.oldest, stats.oldest)
+        self.newest = max(self.newest, stats.newest)
+        return self
+
+
+def _make_filter(
+    level: LogLevel,
+    after: datetime | None,
+    before: datetime | None,
+    matches: re.Pattern | None,
+    systems: re.Pattern | None,
+) -> Callable[[LogEntry], bool]:
+    filters: list[Callable[[LogEntry], bool]] = []
+    if level > LogLevel.DEBUG:
+        filters.append(lambda x: x.level >= level)
+    if after is not None:
+        if after.tzinfo is None:
+            after = after.astimezone()
+        filters.append(lambda x: x.timestamp >= after)
+    if before is not None:
+        if before.tzinfo is None:
+            before = before.astimezone()
+        filters.append(lambda x: x.timestamp <= before)
+    if matches is not None:
+        filters.append(lambda x: any(matches.finditer(x.message)))
+    if systems is not None:
+        filters.append(
+            lambda x: any(map(lambda y: any(systems.finditer(y)), x.systems))
+        )
+    return lambda x: all(map(lambda y: y(x), filters))
+
+
+app = Typer()
+"""`logs` subcommand."""
 
 
 @app.command(
@@ -253,7 +480,7 @@ def _main(
         ),
     ] = [PIPE_PATH],
     output: Annotated[
-        Path,
+        Path | None,
         Option(
             "--output",
             "-o",
@@ -262,23 +489,23 @@ def _main(
             help="Output file or directory, or '-' for stdout.",
             rich_help_panel="In- and Output",
         ),
-    ] = PIPE_PATH,
+    ] = None,
     encoding: Annotated[
         str,
         Option(
             "--encoding",
             metavar="ENCODING",
-            callback=_is_encoding,
+            callback=encoding_callback,
             help="Text encoding of the input logfiles.",
             rich_help_panel="In- and Output",
         ),
     ] = "iso8859-3",
     timezone: Annotated[
-        ZoneInfo,
+        tzinfo,
         Option(
             "--timezone",
             metavar="TZINFO",
-            parser=_parse_tzinfo,
+            parser=tzinfo_parser,
             help="Timezone in which to interpret local timestamps.",
             rich_help_panel="In- and Output",
         ),
@@ -289,7 +516,7 @@ def _main(
             "--exclude",
             "-E",
             metavar="REGEX",
-            parser=_parse_regex,
+            parser=regex_parser,
             help="Excludes files with paths matching a regular expresion.",
             rich_help_panel="In- and Output",
         ),
@@ -312,13 +539,13 @@ def _main(
             rich_help_panel="In- and Output",
         ),
     ] = None,
-    severity: Annotated[
-        int,  # BUG: If this is set to LogLevel, typer breaks it!
+    level: Annotated[
+        int,
         Option(
-            "--severity",
-            "-S",
+            "--level",
+            "-L",
             metavar="LEVEL",
-            parser=_parse_level,
+            parser=level_parser,
             help="Filters for a minimum severity level.",
             rich_help_panel="Filtering",
         ),
@@ -329,7 +556,7 @@ def _main(
             "--after",
             "-A",
             help="Filters for timestamps after an inclusive instant.",
-            formats=_ISO_FORMATS,
+            formats=ISO8601_FORMATS,
             callback=lambda x: x.astimezone() if x.tzinfo is None else x,
             metavar="ISO-8601",
             rich_help_panel="Filtering",
@@ -341,7 +568,7 @@ def _main(
             "--before",
             "-B",
             help="Filters for timestamps before an inclusive instant.",
-            formats=_ISO_FORMATS,
+            formats=ISO8601_FORMATS,
             callback=lambda x: x.astimezone() if x.tzinfo is None else x,
             metavar="ISO-8601",
             rich_help_panel="Filtering",
@@ -352,15 +579,23 @@ def _main(
         Option(
             "--matches",
             "-m",
-            parser=_parse_regex,
+            parser=regex_parser,
             metavar="REGEX",
             help="Filters for messages matching a given regular expression.",
             rich_help_panel="Filtering",
         ),
     ] = None,
-    stat: Annotated[
-        bool, Option("--stats", help="Print statistics without generating any JSON.")
-    ] = False,
+    systems: Annotated[
+        re.Pattern | None,
+        Option(
+            "--systems",
+            "-s",
+            parser=regex_parser,
+            metavar="REGEX",
+            help="Filters for systems matching a given regular expression.",
+            rich_help_panel="Filtering",
+        ),
+    ] = None,
     gzip: Annotated[
         bool,
         Option(
@@ -371,16 +606,20 @@ def _main(
         ),
     ] = False,
     schema: Annotated[
-        bool, Option("--schema", help="Show the JSON schema and exit.")
+        bool, Option("--schema", help="Print the JSON schema to stdout and exit.")
     ] = False,
 ):
     # Handle --schema option.
     if schema:
         stdout = Console()
-        stdout.print_json(data=msgspec.json.schema(LogEntry))
+        stdout.print_json(data=msgspec_schema(LogEntry))
         return
 
-    # Validate the input in recursive mode to prevent footguns.
+    # Construct the filter lambda.
+    predicate = _make_filter(LogLevel(level), after, before, matches, systems)
+    suffix = ".jsonl.gz" if gzip else ".jsonl"
+
+    # Handle --recursive option.
     if recursive:
         if len(inputs) > 1:
             raise BadParameter("--recursive requires single input", param_hint="INPUT")
@@ -390,112 +629,82 @@ def _main(
                 "--recursive requires an input directory", param_hint="INPUT"
             )
 
-    def filter(entry: LogEntry) -> bool:
-        if entry.level < severity:
-            return False
-        if entry.timestamp < after:
-            return False
-        if entry.timestamp > before:
-            return False
-        if matches is None:
-            return True
-        if matches is not None:
-            if not any(matches.finditer(entry.message)):
-                return False
-        return True
+        # Find and process all instances.
+        total = _Stats()
+        for instance in find_instances(inputs[0]):
+            relative = instance.relative_to(inputs[0], walk_up=True)
+            stats = _Stats(instance=relative)
+            entries = filter(
+                predicate,
+                track(
+                    _collect(
+                        instance,
+                        encoding=encoding,
+                        timezone=timezone,
+                        format=format,
+                    ),
+                    f"instance '{relative}'",
+                    console=STDERR,
+                    transient=True,
+                ),
+            )
 
-    def ingest() -> Iterator[Path | LogEntry]:
-        instance: Status | None = None
+            if output:
+                target = (output / relative).with_suffix(suffix)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with BinaryOutput(target, gzip=gzip) as file:
+                    for entry in entries:
+                        stats.accept(entry)
+                        file.write(LogEncoder.encode(entry))
+                        file.write(b"\n")
+            else:
+                for entry in entries:
+                    stats.accept(entry)
+
+            stats.print(STDERR)
+            STDERR.print()
+            total += stats
+
+        STDERR.print("total:")
+        total.print(STDERR)
+
+    def _ingest() -> Iterable[LogEntry]:
         for input in inputs:
-            if input.is_dir() and format is not None:
-                warn(f"--format is ignored in directory {input}")
-
-            for item in track(
-                check(
-                    collect(
+            if input == PIPE_PATH:
+                yield from filter(
+                    predicate,
+                    _collect(
                         input,
                         encoding=encoding,
                         timezone=timezone,
-                        exclude=exclude,
-                        recursive=recursive,
                         format=format,
-                    )
-                ),
-                f"in '{input}'",
-                console=STDERR,
-                transient=True,
-            ):
-                if isinstance(item, Path):
-                    if instance is not None:
-                        instance.stop()
-                    instance = STDERR.status(f"instance '{item.__str__()}'")
-                    instance.start()
-                    yield item
-                    continue
+                    ),
+                )
+            else:
+                yield from filter(
+                    predicate,
+                    track(
+                        _collect(
+                            input,
+                            encoding=encoding,
+                            timezone=timezone,
+                            format=format,
+                        ),
+                        f"'{input}'",
+                        console=STDERR,
+                        transient=True,
+                    ),
+                )
 
-                if filter(item.value):
-                    yield item.value
-
-        if instance is not None:
-            instance.stop()
-
-    encoder = msgspec.json.Encoder()
-
-    if stat:
-        if gzip:
-            remark("--gzip is ignored with --stats")
-
-        _stats(ingest())
-    elif recursive:
-        if output == PIPE_PATH:
-            raise BadParameter(
-                "--recursive requires an output directory", param_hint="--output"
-            )
-
-        file: BinaryOutput | None = None
-
-        global num_instances
-        num_instances = 0
-
-        suffix = "jsonl"
-        if gzip:
-            suffix += ".gz"
-
-        def open(instance: Path) -> BinaryOutput:
-            global num_instances
-            num_instances += 1
-            path = output / instance.with_name(f"{instance.name}.{suffix}")
-            path.parent.mkdir(parents=True, exist_ok=True)
-            return BinaryOutput(path, gzip=gzip)
-
-        try:
-            for item in ingest():
-                if isinstance(item, Path):
-                    if file is not None:
-                        file.close()
-                    file = open(item)
-                    continue
-
-                if file is None:
-                    continue
-
-                file.write(encoder.encode(item))
+    stats = _Stats()
+    if output:
+        with BinaryOutput(output, gzip=gzip) as file:
+            for entry in _ingest():
+                stats.accept(entry)
+                file.write(LogEncoder.encode(entry))
                 file.write(b"\n")
-        except Exception as e:
-            error(e, exit=1)
-        finally:
-            if file is not None:
-                file.close()
-
-        STDERR.print(f"processed {num_instances} instance(s)", highlight=False)
     else:
-        try:
-            with BinaryOutput(output, gzip=gzip) as file:
-                for item in ingest():
-                    if isinstance(item, Path):
-                        continue
+        for entry in _ingest():
+            stats.accept(entry)
 
-                    file.write(encoder.encode(item))
-                    file.write(b"\n")
-        except Exception as e:
-            error(e, exit=1)
+    stats.print(STDERR)

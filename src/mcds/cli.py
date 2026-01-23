@@ -33,7 +33,7 @@ def _callback(
         Option(
             "--no-warnings",
             "-w",
-            help="Suppresses warnings and remarks in the output.",
+            help="Suppresses warnings and remarks in the console output.",
         ),
     ] = False,
     quiet: Annotated[
@@ -44,12 +44,17 @@ def _callback(
             help="Suppresses all optional console output.",
         ),
     ] = False,
+    verbose: Annotated[
+        bool, Option("--verbose", "-v", help="Enables additional console output.")
+    ] = False,
 ):
     if quiet:
         DIAGNOSTIC_LEVEL.set(DIAGNOSTIC_LEVEL_QUIET)
         STDERR.quiet = True
     elif no_warnings:
         DIAGNOSTIC_LEVEL.set(Severity.Error)
+    elif verbose:
+        DIAGNOSTIC_LEVEL.set(Severity.Remark)
 
     pass
 
