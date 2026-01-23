@@ -374,8 +374,11 @@ def _collect(
                         latest, encoding=encoding, timezone=timezone, format=format
                     )
                 return
-            else:
+            elif (input / "server.properties").is_file():
                 warn(f"no logs found in instance '{input}'")
+                return
+            else:
+                error(f"directory '{input}' is not a Minecraft server instance")
                 return
 
         if stat.st_size == 0:
@@ -665,8 +668,9 @@ def _main(
             STDERR.print()
             total += stats
 
-        STDERR.print("total:")
+        STDERR.rule("Total")
         total.print(STDERR)
+        return
 
     def _ingest() -> Iterable[LogEntry]:
         for input in inputs:
@@ -707,4 +711,5 @@ def _main(
         for entry in _ingest():
             stats.accept(entry)
 
+    STDERR.rule("Total")
     stats.print(STDERR)
