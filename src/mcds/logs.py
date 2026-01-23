@@ -5,7 +5,6 @@ from mcds.diagnostic import (
     Diagnostic,
     error,
     Location,
-    PIPE_PATH,
     Severity,
     STDERR,
     remark,
@@ -13,7 +12,7 @@ from mcds.diagnostic import (
 )
 from mcds.utils import find_instances, make_utc, TZ_UTC
 from mcds.logs2 import LogLevel, LogEntry, LogFormat
-from mcds.io import BinaryOutput, SourceText, TextInput
+from mcds.io import BinaryOutput, PIPE_PATH, SourceText, TextInput
 import msgspec
 from pathlib import Path
 import re

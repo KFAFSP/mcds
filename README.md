@@ -127,10 +127,15 @@ The **MCDS** project introduces a new structured logging format with a canonical
 - `json` is **MCDS**'s new structured format:
 
   ```json
-  {"timestamp":"2014-02-21T11:50:02Z","level":4,"message":"Stopping the server","systems":["Server thread"]}
+  {
+    "timestamp": "2014-02-21T11:50:02Z",
+    "level": 4,
+    "message": "Stopping the server",
+    "systems": ["Server thread"]
+  }
   ```
 
-  This format is defined via a `pydantic` model, and its JSON schema can be obtained with:
+  This format is defined via a `msgspec` model, and its JSON schema can be obtained with:
 
   ```bash
   > mcds logs --schema

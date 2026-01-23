@@ -1,4 +1,6 @@
-from datetime import datetime, date, time, timedelta
+"""Models Minecraft server logfiles."""
+
+from datetime import datetime, time
 from enum import IntEnum, StrEnum
 import re
 from typing import Annotated, Final, Iterable, Self
@@ -8,17 +10,24 @@ from msgspec import Meta, Struct
 from rich.console import Console, ConsoleOptions, RenderResult
 from rich.segment import Segment
 from rich.style import Style
-from typer import Argument, BadParameter, Option, Typer
+from typer import Typer
 
-from .diagnostic import Severity, Stream
+from .diagnostic import Severity
 from .utils import ParseError
+
+
+_V1_PATTERN: Final = re.compile(
+    r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) \[([^\]]+)\] (.*)$",
+    re.M,
+)
+_SYSTEM_PATTERN: Final = re.compile(r"\[([^\]]*)\]\s*")
 
 
 class LogLevel(IntEnum):
     """Represents the ordered severity level of a log message.
 
     Levels of higher priority are assigned higher integer values, with the
-    special UNDEFINED level being assigned 100 so that it will appear in all
+    special `UNDEFINED` level being assigned 100 so that it will appear in all
     filters.
     """
 
@@ -36,7 +45,7 @@ class LogLevel(IntEnum):
 
     @property
     def severity(self: Self) -> Severity:
-        """Converts the LogLevel to a diagnostic Severity."""
+        """Converts the `LogLevel` to a diagnostic `Severity`."""
 
         if self >= LogLevel.SEVERE:
             return Severity.Error
@@ -81,7 +90,7 @@ class LogFormat(StrEnum):
 
     @classmethod
     def detect(cls, line: str) -> LogFormat | None:
-        """Detects the LogFormat from a line of text."""
+        """Detects the `LogFormat` from a line of text."""
 
         if line[0].isdecimal():
             return LogFormat.V1
@@ -91,13 +100,6 @@ class LogFormat(StrEnum):
             return LogFormat.JSON
         else:
             return None
-
-
-_V1_PATTERN: Final = re.compile(
-    r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) \[([^\]]+)\] (.*)$",
-    re.M,
-)
-_SYSTEM_PATTERN: Final = re.compile(r"\[([^\]]*)\]\s*")
 
 
 class LogEntry(Struct, omit_defaults=True):
@@ -117,7 +119,14 @@ class LogEntry(Struct, omit_defaults=True):
         message: str | None = None,
         systems: str | Iterable[str] | None = None,
     ):
-        """Amends the entry by appending message text and/or system(s)."""
+        """Amends the entry by appending message text and/or system(s).
+
+        Args:
+            message (str | None, optional): Message text to be appended, leading '\\n'
+                is implied. Defaults to `None`.
+            systems (str | Iterable[str] | None, optional): System(s) to be appended.
+                Defaults to `None`.
+        """
 
         if message is not None:
             self.message = f"{self.message}\n{message}"
@@ -129,7 +138,19 @@ class LogEntry(Struct, omit_defaults=True):
 
     @classmethod
     def parse_v1(cls, text: str, local_time: datetime) -> "LogEntry | None":
-        """Parses a LogEntry in the V1 format."""
+        """Parses a `LogEntry` in the V1 format.
+
+        Args:
+            text (str): Text to parse.
+            local_time (datetime): Local reference timestamp.
+
+        Returns:
+            LogEntry | None: Parsed entry, or `None` if `text` does not appear to be a
+                V1 entry.
+
+        Raises:
+            ParseError: Error parsing fields of the entry.
+        """
 
         # Try to match the entry pattern.
         if (match := _V1_PATTERN.match(text)) is None:
@@ -153,7 +174,19 @@ class LogEntry(Struct, omit_defaults=True):
 
     @classmethod
     def parse_v2(cls, text: str, local_time: datetime) -> "LogEntry | None":
-        """Parses a LogEntry in the V2 format."""
+        """Parses a `LogEntry` in the V2 format.
+
+        Args:
+            text (str): Text to parse.
+            local_time (datetime): Local reference timestamp.
+
+        Returns:
+            LogEntry | None: Parsed entry, or `None` if `text` does not appear to be a
+                V2 entry.
+
+        Raises:
+            ParseError: Error parsing fields of the entry.
+        """
 
         pos: int = 0
 

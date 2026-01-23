@@ -9,36 +9,29 @@ from typing import BinaryIO, Final, Literal, Iterable, Iterator, overload, Self,
 from sys import stdin, stdout
 
 
-from .diagnostic import Location, PIPE_PATH, remark
+from .diagnostic import Location, remark
+
+
+PIPE_PATH: Final = Path("-")
+"""Path that represents `sys.stdin` or `sys.stdout`."""
 
 
 class _InputMemory(mmap.mmap):
-    """Extends mmap.mmap with peek and readinto."""
-
-    _mmap: mmap.mmap
+    """Extends `mmap.mmap` with peek and readinto."""
 
     def __init__(self: Self, *args, **kwargs):
-        """Forwards to the mmap.mmap constructor."""
+        """Forwards to the `mmap.mmap` constructor."""
 
-        self._mmap = mmap.mmap(*args, **kwargs)
-
-    def close(self: Self):
-        self._mmap.close()
-
-    def tell(self: Self) -> int:
-        return self._mmap.tell()
+        super().__init__(*args, **kwargs)
 
     def peek(self: Self, size: int = 0) -> bytes:
-        pos = self._mmap.tell()
-        return self._mmap[pos : pos + size]
-
-    def read(self: Self, n: int | None = -1) -> bytes:
-        return self._mmap.read(n)
+        pos = self.tell()
+        return self[pos : pos + size]
 
     def readinto(self: Self, buffer: bytearray | memoryview) -> int:
-        pos = self._mmap.tell()
-        size = min(len(buffer), self._mmap.size() - pos)
-        buffer[:] = self._mmap[pos : pos + size]
+        pos = self.tell()
+        size = min(len(buffer), self.size() - pos)
+        buffer[:] = self[pos : pos + size]
         return size
 
 
@@ -54,11 +47,18 @@ class BinaryInput(IOBase, BinaryIO):
     _raw: _InputMemory | BufferedReader | GzipFile
 
     def __init__(self: Self, filename: Path | str, gzip: bool | None = None):
-        """Opens a BinaryInput.
+        """Opens a `BinaryInput`.
 
-        Arguments:
-            filename    Path to the input, or '-' for stdin.
-            gzip        Whether to decompress as gzip, or None for auto-detect.
+        Args:
+            filename (Path | str): Path to the input, or '-' for stdin.
+            gzip (bool | None, optional): Whether to decompress as gzip, or `None` to
+                detect automatically. Defaults to `None`.
+
+        Raises:
+            ValueError: `filename` is a `str`, but not a valid path.
+            BadGzipFile: `gzip` is `True`, but the input is not gzip encoded.
+            Exception: Whatever `io.open`, `io.BufferedReader`, `mmap.mmap` and
+                `gzip.GzipFile` might raise.
         """
 
         if isinstance(filename, str):
@@ -71,18 +71,21 @@ class BinaryInput(IOBase, BinaryIO):
             self._raw = BufferedReader(self._file)
         else:
             file = self._file = FileIO(filename)
-            self._raw = _InputMemory(file.fileno(), 0, access=mmap.ACCESS_READ)
+            # FIXME: On Windows, this will throw when file is empty.
+            self._raw = _InputMemory(
+                file.fileno(), 0, prot=mmap.PROT_READ, access=mmap.ACCESS_READ
+            )
 
-        if gzip == False:
+        if gzip is False:
             return
 
         # Detect whether the input is using gzip compression.
         is_gzip = self.peek(len(GZIP_MAGIC)).startswith(GZIP_MAGIC)
         if is_gzip:
-            if not gzip and not filename.suffix.endswith(".gz"):
+            if gzip is None and not filename.suffix.endswith(".gz"):
                 # This is somewhat unexpected but allowed.
                 remark(
-                    f"detected gzip in '{filename if filename != PIPE_PATH else "<stdin>"}'"
+                    f"detected gzip in '{filename if filename != PIPE_PATH else '<stdin>'}'"
                 )
 
             decompressed = GzipFile(fileobj=self._raw)
@@ -114,7 +117,7 @@ class BinaryInput(IOBase, BinaryIO):
     def isatty(self: Self) -> bool:
         return self._file.isatty()
 
-    def readable(self) -> bool:
+    def readable(self: Self) -> bool:
         return True
 
     def tell(self: Self) -> int:
@@ -149,7 +152,12 @@ class SourceText(str):
 
 
 class TextInput(TextIO):
-    """Implements a location-tracking text input."""
+    """Implements a location-tracking text input.
+
+    Instead of returning raw `str` instances, this input returns `SourceText` wrappers
+    that associate each piece of text with its position inside the input text file.
+    Note that this convenience can not be provided for the `readlines` API.
+    """
 
     _raw: BinaryInput
     _text: TextIOWrapper
@@ -159,12 +167,18 @@ class TextInput(TextIO):
     def __init__(
         self: Self, filename: Path | str, gzip: bool | None = None, **kwargs
     ) -> None:
-        """Opens a TextInput.
+        """Opens a `TextInput`.
 
-        Arguments:
-            filename    Path to the input, or '-' for stdin.
-            gzip        Whether to decompress as gzip, or None for auto-detect.
-            kwargs      Arguments forwarded to TextIOWrapper.
+        Args:
+            filename (Path | str): Path to the input, or '-' for stdin.
+            gzip (bool | None, optional): Whether to decompress as gzip, or `None` to
+                detect automatically. Defaults to `None`.
+
+        Raises:
+            ValueError: `filename` is a `str`, but not a valid path.
+            BadGzipFile: `gzip` is `True`, but the input is not gzip encoded.
+            Exception: Whatever `io.open`, `io.BufferedReader`, `mmap.mmap` and
+                `gzip.GzipFile` might raise.
         """
 
         self._raw = BinaryInput(filename, gzip=gzip)
@@ -192,7 +206,7 @@ class TextInput(TextIO):
 
     @property
     def location(self: Self) -> Location:
-        """Obtains the current Location."""
+        """Obtains the current `Location`."""
 
         return Location(self._raw._filename, self._line, self._column)
 
@@ -205,7 +219,7 @@ class TextInput(TextIO):
     def close(self: Self):
         self._text.close()
 
-    def readable(self) -> bool:
+    def readable(self: Self) -> bool:
         return True
 
     def tell(self: Self) -> int:
@@ -263,12 +277,35 @@ class BinaryOutput(IOBase, BinaryIO):
     @overload
     def __init__(
         self: Self, filename: Path | str, temporary: bool = False, gzip: bool = False
-    ): ...
+    ):
+        """Opens a `BinaryOutput`.
+
+        Args:
+            filename (Path | str): Path to the output, or '-' for stdout.
+            temporary (bool, optional): Whether to delete the file on close.
+                Defaults to `False`.
+            gzip (bool, optional): Whether to use gzip compression. Defaults to `False`.
+
+        Raises:
+            ValueError: `filename` is a `str`, but not a valid path.
+            Exception: Whatever `io.open` and `io.GzipFile` might raise.
+        """
 
     @overload
-    def __init__(
-        self: Self, *, temporary: Literal[True] = True, gzip: bool = False
-    ): ...
+    def __init__(self: Self, *, temporary: Literal[True], gzip: bool = False):
+        """Opens a temporary `BinaryOutput` in the temporary filesystem.
+
+        On closing, this file will be deleted automatically.
+
+        Args:
+            gzip (bool, optional): Whether to use gzip compression. Defaults to `False`.
+
+        Raises:
+            ValueError: `filename` is `None` and `temporary` is `False`
+            ValueError: `filename` is a `str`, but not a valid path.
+            Exception: Whatever `tempfile.mkstemp`, `io.open` and `gzip.GzipFile` might
+                raise.
+        """
 
     def __init__(
         self: Self,
@@ -276,17 +313,6 @@ class BinaryOutput(IOBase, BinaryIO):
         temporary: bool = False,
         gzip: bool = False,
     ):
-        """Opens a BinaryOutput.
-
-        If no filename is specified, but temporary is set, a file inside the
-        system-dependent temporary filesystem will be created.
-
-        Arguments:
-            filename    Path to the otuput, or '-' for stdout.
-            temporary   Whether to discard the file after closing.
-            gzip        Whether to compress as gzip.
-        """
-
         # Open the file for outputting.
         if filename is None:
             if not temporary:
@@ -311,7 +337,7 @@ class BinaryOutput(IOBase, BinaryIO):
         if gzip:
             if self._raw.isatty():
                 # This is somewhat unexpected but allowed.
-                remark(f"writing gzip to '<stdout>'")
+                remark("writing gzip to '<stdout>'")
 
             compressed = GzipFile(fileobj=self._raw, mode="wb")
             compressed.myfileobj = self._raw
@@ -360,13 +386,13 @@ class BinaryOutput(IOBase, BinaryIO):
     def isatty(self: Self) -> bool:
         return self._raw.isatty()
 
-    def writable(self) -> bool:
+    def writable(self: Self) -> bool:
         return True
 
     def tell(self: Self) -> int:
         return self._raw.tell()
 
-    def write(self, s: bytes | bytearray) -> int:
+    def write(self: Self, s: bytes | bytearray) -> int:  # type: ignore
         return self._raw.write(s)
 
 
@@ -383,12 +409,40 @@ class TextOutput(TextIO):
         temporary: bool = False,
         gzip: bool = False,
         **kwargs,
-    ): ...
+    ):
+        """Opens a `TextOutput`.
+
+        Args:
+            filename (Path | str): Path to the output, or '-' for stdout.
+            temporary (bool, optional): Whether to delete the file on close.
+                Defaults to `False`.
+            gzip (bool, optional): Whether to use gzip compression. Defaults to `False`.
+            **kwargs: Forwarded to `io.TextIoWrapper`
+
+        Raises:
+            ValueError: `filename` is a `str`, but not a valid path.
+            Exception: Whatever `io.open`, `io.GzipFile` and `io.TextIOWrapper` might
+                raise.
+        """
 
     @overload
     def __init__(
         self: Self, *, temporary: Literal[True] = True, gzip: bool = False, **kwargs
-    ): ...
+    ):
+        """Opens a temporary `TextOutput` in the temporary filesystem.
+
+        On closing, this file will be deleted automatically.
+
+        Args:
+            gzip (bool, optional): Whether to use gzip compression. Defaults to `False`.
+            **kwargs: Forwarded to `io.TextIoWrapper`
+
+        Raises:
+            ValueError: `filename` is `None` and `temporary` is `False`
+            ValueError: `filename` is a `str`, but not a valid path.
+            Exception: Whatever `tempfile.mkstemp`, `io.open`, `gzip.GzipFile` and
+                `io.TextIOWrapper` might raise.
+        """
 
     def __init__(
         self: Self,
@@ -444,16 +498,16 @@ class TextOutput(TextIO):
     def close(self: Self, success: bool = True):
         self._text.close()
 
-    def writable(self) -> bool:
+    def writable(self: Self) -> bool:
         return True
 
     def tell(self: Self) -> int:
         return self._text.tell()
 
-    def write(self, s: str) -> int:
+    def write(self: Self, s: str) -> int:
         return self._text.write(s)
 
-    def writelines(self, lines: Iterable[str]):
+    def writelines(self: Self, lines: Iterable[str]):
         self._text.writelines(lines)
 
     # def __getattr__(self: Self, name: str):
