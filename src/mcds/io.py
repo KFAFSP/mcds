@@ -1,6 +1,7 @@
 """Provides additional I/O abstractions."""
 
 from gzip import BadGzipFile, GzipFile
+from inspect import getframeinfo, stack
 from io import IOBase, BufferedReader, FileIO, TextIOWrapper
 from pathlib import Path
 import mmap
@@ -149,6 +150,91 @@ class SourceText(str):
         """Obtains the text."""
 
         return super().__str__()
+
+
+def _split_chunks(input: Iterator[str]) -> Iterator[str]:
+    """Splits the input into chunks at newline boundaries."""
+
+    for text in input:
+        pos: int = 0
+        while (sep := text.find("\n", pos) + 1) != 0:
+            yield text[pos:sep]
+            pos = sep
+
+        yield text[pos:]
+
+
+def as_source(
+    input: str | Iterator[str],
+    start: str | Path | Location | None = None,
+    split_lines: bool = False,
+) -> Iterator[SourceText]:
+    """Iterates over the input as if it was a `TextInput`.
+
+    The input is an implicit concatenation of strings. If `split_lines` is false, then
+    each element in the `input` must be a line, ending in '\\n', and having no other
+    such character within it. Otherwise, the input is split into lines by this function,
+    ensuring that each returned item spans a complete line terminated by '\\n'.
+
+    Args:
+        input (str | Iterator[str]): Input text.
+        start (str | Path | Location | None, optional): Starting location of the text.
+            If `None`, a unique location is derived from the caller. Defaults to `None`.
+        split_lines (bool, optional): Whether to split `input` into lines.
+            Defaults to `False`.
+
+    Raises:
+        ValueError: `filename` is a `str`, but not a valid path.
+        ValueError: `start` is a `str`, but not a valid path.
+    """
+
+    if isinstance(input, str):
+        input = (input,).__iter__()
+
+    file: Path
+    line: int
+    column: int
+    if start is None:
+        caller = getframeinfo(stack()[1][0])
+        file = Path(caller.filename)
+        file = file.parent / f"{file.name}:{caller.function}:{caller.lineno}"
+        line = 1
+        column = 1
+    elif isinstance(start, str):
+        file = Path(start)
+        line = 1
+        column = 1
+    elif isinstance(start, Path):
+        file = start
+        line = 1
+        column = 1
+    else:
+        file = start.file
+        line = start.line or 1
+        column = 1
+
+    if not split_lines:
+        # Simple case: each item is a line.
+        for text in input:
+            yield SourceText(text, Location(file, line, column))
+            line += 1
+            column = 1
+        return
+
+    # Split case: iterate over chunks and accumulate them into lines.
+    buffer: str = ""
+    for chunk in _split_chunks(input):
+        if chunk.endswith("\n"):
+            yield SourceText(buffer + chunk, Location(file, line, column))
+            line += 1
+            column = 1
+        else:
+            buffer = buffer + chunk
+            column += len(chunk)
+
+    # If the last chunk did not end on a newline, pretend it did.
+    if len(buffer) > 0:
+        yield SourceText(buffer + "\n", Location(file, line, column - len(buffer)))
 
 
 class TextInput(TextIO):
