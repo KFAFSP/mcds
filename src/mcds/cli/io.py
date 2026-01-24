@@ -1,7 +1,24 @@
-"""Provides additional I/O abstractions."""
+"""Implements I/O abstractions.
+
+The `BinaryInput` class implements a memory mapped input (whenever possible) with
+optional (automatic) gzip decompression.
+
+The `TextInput` class implements a text reader ontop of an underlying `BinaryInput`
+that yields `SourceText` instead of `str` - a derived class that also tracks the
+corresponding `Location` of the text snippet.
+
+The `BinaryOutput` class implements a context-managed output stream with optional
+gzip compression. It follows the LLVM `ToolFile` approach, where an output file is
+a transaction: it will be deleted when the transaction is aborted. When used in a
+context manager, exceptions will abort the transaction, unless it was committed
+before. It also supports automatically named temporary files in the system's
+temporary file system, which are removed on closing by default.
+
+The `TextOutput` class implements a text writer ontop of an underlying  `BinaryOutput`
+that otherwise provides no special features.
+"""
 
 from gzip import BadGzipFile, GzipFile
-from inspect import getframeinfo, stack
 from io import IOBase, BufferedReader, FileIO, TextIOWrapper
 from pathlib import Path
 import mmap
@@ -9,8 +26,8 @@ from tempfile import mkstemp
 from typing import BinaryIO, Final, Literal, Iterable, Iterator, overload, Self, TextIO
 from sys import stdin, stdout
 
-
-from .diagnostic import Diagnostic, Location, Note, remark, Severity
+from .diagnostic import Location, remark
+from .source import SourceText
 
 
 PIPE_PATH: Final = Path("-")
@@ -47,7 +64,7 @@ class BinaryInput(IOBase, BinaryIO):
     _file: FileIO
     _raw: _InputMemory | BufferedReader | GzipFile
 
-    def __init__(self: Self, filename: Path | str, gzip: bool | None = None):
+    def __init__(self: Self, filename: Path | str, *, gzip: bool | None = None):
         """Opens a `BinaryInput`.
 
         Args:
@@ -132,158 +149,6 @@ class BinaryInput(IOBase, BinaryIO):
         return self._raw.readinto(buffer)
 
 
-class SourceText(str):
-    """Represents a piece of text in a source file."""
-
-    location: Location
-    """Location of this text in the source file."""
-
-    def __new__(cls, s: str, location: Location) -> "SourceText":
-        result = super().__new__(cls, s)
-        result.location = location
-        return result
-
-    @property
-    def text(self: Self) -> str:
-        """Obtains the text."""
-
-        return super().__str__()
-
-    def at(self: Self, offset: int | None) -> SourceText:
-        """Obtains an copy of this `SourceText` at a different offset.
-
-        Args:
-            offset (int): Column offset to add, or `None` to remove it.
-        """
-
-        if offset is not None:
-            offset += self.location.column or 1
-
-        return SourceText(self, self.location.at(offset))
-
-    def diag(
-        self: Self,
-        severity: Severity,
-        message: object,
-        notes: Iterable[Note] | None = None,
-    ) -> Diagnostic:
-        """Creates a `Diagnostic` for this `SourceText`."""
-
-        return Diagnostic(
-            severity,
-            str(message),
-            location=self.location,
-            context=self[:-1] if self.endswith("\n") else self,
-            notes=tuple(notes or tuple()),
-        )
-
-    def error(
-        self: Self, message: object, notes: Iterable[Note] | None = None
-    ) -> Diagnostic:
-        """Creates an error `Diagnostic` for this `SourceText`."""
-
-        return self.diag(Severity.Error, message, notes)
-
-    def warn(
-        self: Self, message: object, notes: Iterable[Note] | None = None
-    ) -> Diagnostic:
-        """Creates a warning `Diagnostic` for this `SourceText`."""
-
-        return self.diag(Severity.Warning, message, notes)
-
-    def remark(
-        self: Self, message: object, notes: Iterable[Note] | None = None
-    ) -> Diagnostic:
-        """Creates a remark `Diagnostic` for this `SourceText`."""
-
-        return self.diag(Severity.Remark, message, notes)
-
-
-def _split_chunks(input: Iterator[str]) -> Iterator[str]:
-    """Splits the input into chunks at newline boundaries."""
-
-    for text in input:
-        pos: int = 0
-        while (sep := text.find("\n", pos) + 1) != 0:
-            yield text[pos:sep]
-            pos = sep
-
-        yield text[pos:]
-
-
-def as_source(
-    input: str | Iterator[str],
-    start: str | Path | Location | None = None,
-    split_lines: bool = False,
-) -> Iterator[SourceText]:
-    """Iterates over the input as if it was a `TextInput`.
-
-    The input is an implicit concatenation of strings. If `split_lines` is false, then
-    each element in the `input` must be a line, ending in '\\n', and having no other
-    such character within it. Otherwise, the input is split into lines by this function,
-    ensuring that each returned item spans a complete line terminated by '\\n'.
-
-    Args:
-        input (str | Iterator[str]): Input text.
-        start (str | Path | Location | None, optional): Starting location of the text.
-            If `None`, a unique location is derived from the caller. Defaults to `None`.
-        split_lines (bool, optional): Whether to split `input` into lines.
-            Defaults to `False`.
-
-    Raises:
-        ValueError: `filename` is a `str`, but not a valid path.
-        ValueError: `start` is a `str`, but not a valid path.
-    """
-
-    if isinstance(input, str):
-        input = (input,).__iter__()
-
-    file: Path
-    line: int
-    column: int
-    if start is None:
-        caller = getframeinfo(stack()[1][0])
-        file = Path(caller.filename)
-        file = file.parent / f"{file.name}:{caller.function}:{caller.lineno}"
-        line = 1
-        column = 1
-    elif isinstance(start, str):
-        file = Path(start)
-        line = 1
-        column = 1
-    elif isinstance(start, Path):
-        file = start
-        line = 1
-        column = 1
-    else:
-        file = start.file
-        line = start.line or 1
-        column = 1
-
-    if not split_lines:
-        # Simple case: each item is a line.
-        for text in input:
-            yield SourceText(text, Location(file, line, column))
-            line += 1
-            column = 1
-        return
-
-    # Split case: iterate over chunks and accumulate them into lines.
-    buffer: str = ""
-    for chunk in _split_chunks(input):
-        if chunk.endswith("\n"):
-            yield SourceText(buffer + chunk, Location(file, line, column))
-            line += 1
-            column = 1
-        else:
-            buffer = buffer + chunk
-            column += len(chunk)
-
-    # If the last chunk did not end on a newline, pretend it did.
-    if len(buffer) > 0:
-        yield SourceText(buffer + "\n", Location(file, line, column - len(buffer)))
-
-
 class TextInput(TextIO):
     """Implements a location-tracking text input.
 
@@ -298,7 +163,7 @@ class TextInput(TextIO):
     _column: int
 
     def __init__(
-        self: Self, filename: Path | str, gzip: bool | None = None, **kwargs
+        self: Self, filename: Path | str, *, gzip: bool | None = None, **kwargs
     ) -> None:
         """Opens a `TextInput`.
 
@@ -409,7 +274,7 @@ class BinaryOutput(IOBase, BinaryIO):
 
     @overload
     def __init__(
-        self: Self, filename: Path | str, temporary: bool = False, gzip: bool = False
+        self: Self, filename: Path | str, *, temporary: bool = False, gzip: bool = False
     ):
         """Opens a `BinaryOutput`.
 
@@ -443,6 +308,7 @@ class BinaryOutput(IOBase, BinaryIO):
     def __init__(
         self: Self,
         filename: Path | str | None = None,
+        *,
         temporary: bool = False,
         gzip: bool = False,
     ):
@@ -539,6 +405,7 @@ class TextOutput(TextIO):
     def __init__(
         self: Self,
         filename: Path | str,
+        *,
         temporary: bool = False,
         gzip: bool = False,
         **kwargs,
@@ -580,6 +447,7 @@ class TextOutput(TextIO):
     def __init__(
         self: Self,
         filename: Path | str | None = None,
+        *,
         temporary: bool = False,
         gzip: bool = False,
         **kwargs,
@@ -596,7 +464,8 @@ class TextOutput(TextIO):
             kwargs      Arguments forwarded to TextIOWrapper.
         """
 
-        self._raw = BinaryOutput(filename, temporary, gzip)  # type: ignore
+        # FIXME: This is correct, but I can't get it to type-check...
+        self._raw = BinaryOutput(filename, temporary=temporary, gzip=gzip)  # type: ignore
         self._text = TextIOWrapper(self._raw, **kwargs)
 
     @property

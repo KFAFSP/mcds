@@ -12,7 +12,7 @@ from .diagnostic import (
     Severity,
     STDERR,
 )
-from .logs import app as logs_app
+from mcds.logs import app as logs_app
 
 app = Typer(
     short_help="Minecraft Server DataSet Utility.",
@@ -48,6 +48,7 @@ def _callback(
         bool, Option("--verbose", "-v", help="Enables additional console output.")
     ] = False,
 ):
+    # Some combinations are meaningless, but result in no warnings anyways!
     if quiet:
         DIAGNOSTIC_LEVEL.set(DIAGNOSTIC_LEVEL_QUIET)
         STDERR.quiet = True

@@ -1,22 +1,28 @@
-"""Diagnostic engine.
+"""Diagnostic engine for the command line.
 
 Implements a simple diagnostic engine for emitting errors, warnings and remarks,
 optionally attached to file locations, to `sys.stderr`. In addition, manages the
 `STDERR` rich console and global verbosity switches.
 
-Diagnostics are modeled after LLVM / MLIR, but without a `SourceMgr`.
+Diagnostics are modeled after LLVM / MLIR, but without a `SourceMgr`. Instead, a
+diagnostic that wants to deliver some source context must be created with it.
+This also allows diagnostics to show contexts that are not present in any memory
+buffers, unlike LLVM.
 """
 
 from contextvars import ContextVar
 from enum import IntEnum
 from pathlib import Path
-from typing import Callable, Final, Iterator, Literal, Self, TypeAlias, TypeVar
+from typing import Callable, Final, Iterator, Literal, Self
 
 from msgspec import Struct
 from rich.console import Console, ConsoleOptions, RenderResult
 from rich.segment import Segment
 from rich.style import Style
 from typer import Exit
+
+
+from .utils import relative_to_cwd
 
 
 _ERROR: Final = Segment("error: ", Style(color="red", bold=True))
@@ -28,12 +34,6 @@ _LOCATION: Final = Style(color="green", bold=True)
 _STDIN: Final = Segment("<stdin>", _LOCATION)
 _NEWLINE: Final = Segment("\n")
 _CARET: Final = Segment("^", _LOCATION)
-
-
-def relative_to_cwd(path: Path) -> Path:
-    """Obtains a path relative to the current working directory."""
-
-    return path.expanduser().absolute().relative_to(Path.cwd(), walk_up=True)
 
 
 class Severity(IntEnum):
@@ -141,6 +141,14 @@ class Note(Struct, omit_defaults=True):
     """Attached location (optional)."""
     context: str | None = None
     """Attached context at the location (optional)."""
+
+    @classmethod
+    def of_cause(cls, e: Exception | None) -> Iterator[Note]:
+        """Yields a `Note` for an `Exception`, if any."""
+
+        if e is None:
+            return
+        yield Note(e.__str__())
 
     def __rich_console__(
         self: Self, console: Console, options: ConsoleOptions
@@ -292,19 +300,3 @@ def emit(diag: Diagnostic):
 
     if not DIAGNOSTIC_HANDLER.get()(diag):
         error("unhandled diagnostic", 1)
-
-
-T: Final = TypeVar("T", contravariant=True)
-Stream: TypeAlias = Iterator[T | Diagnostic]
-"""Iterator that yields contravariant `T`s or `Diagnostic`s."""
-
-
-def check(stream: Stream[T]) -> Iterator[T]:
-    """Yields all `T`s in the stream, emitting contained `Diagnostic`s."""
-
-    for item in stream:
-        if isinstance(item, Diagnostic):
-            emit(item)
-            continue
-
-        yield item
