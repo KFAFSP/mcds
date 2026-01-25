@@ -141,7 +141,7 @@ def parse_v2_entry(text: str, local_time: datetime) -> LogEntry | None:
     return LogEntry(timestamp, level, text[pos + 2 :], tuple(systems))
 
 
-DECODER: Final = Decoder(type=LogEntry)
+LOG_DECODER: Final = Decoder(type=LogEntry)
 """Cached `msgspec` decoder for `LogEntry` instances."""
 
 
@@ -160,7 +160,7 @@ def parse_json_entry(text: str, local_time: datetime) -> LogEntry:
     """
 
     try:
-        return DECODER.decode(text.__str__())
+        return LOG_DECODER.decode(text.__str__())
     except DecodeError as e:
         raise ParseError("invalid JSON", cause=e)
 
