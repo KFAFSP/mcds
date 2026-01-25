@@ -175,11 +175,11 @@ class Diagnostic(Struct, omit_defaults=True):
 
         yield self.severity
         yield Segment(self.message, console.get_style(f"diagnostic.{self.severity}"))
-        Segment("\n")
+        yield Segment("\n")
 
         if (context := self.context) is not None:
             yield from _render_context(context, self.location)
-            Segment("\n")
+            yield Segment("\n")
 
         for note in self.notes:
             yield note
