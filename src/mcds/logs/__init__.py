@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 from stat import S_ISDIR
 import sys
-from typing import Annotated, Callable, Final, Iterable, Iterator, Self
+from typing import Annotated, Callable, Iterable, Iterator, Self
 
 from msgspec import Struct
 from msgspec.json import Encoder, schema as msgspec_schema
@@ -14,7 +14,7 @@ from rich.progress import track
 from rich.segment import Segment
 from typer import Argument, BadParameter, Option, Typer
 
-from mcds.cli.diagnostic import error, remark, STDERR, warn
+from mcds.cli.diagnostic import error, ERROR_COUNT, remark, STDERR, warn
 from mcds.cli.io import BinaryOutput, PIPE_PATH, TextInput
 from mcds.cli.utils import (
     instant_callback,
@@ -456,3 +456,15 @@ def _main(
 
     STDERR.rule("Total")
     STDERR.print(total)
+
+
+if __name__ == "__main__":
+    try:
+        app()
+    except SystemExit as e:
+        if e.code != 0:
+            exit(e.code)
+
+    # Check for non-zero ERROR_COUNT to indicate a run failure regardless.
+    num_errors = ERROR_COUNT.get()
+    exit(0 if num_errors == 0 else 1)

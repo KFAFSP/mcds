@@ -32,6 +32,7 @@ class LogLevel(IntEnum):
     """Special value that indicates an undefined level with highest priority."""
 
     FATAL = 100
+    SEVERE = FATAL
     ERROR = 200
     WARN = 300
     WARNING = WARN
