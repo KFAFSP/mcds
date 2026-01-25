@@ -37,6 +37,7 @@ def collect(
     encoding: str | None = None,
     timezone: tzinfo | None = TZ_LOCAL,
     format: LogFormat | None = None,
+    exclude: re.Pattern | None = None,
 ) -> Iterator[LogEntry]:
     """Collects `LogEntry`s from the specified source.
 
@@ -45,6 +46,8 @@ def collect(
         encoding (str | None, optional): Source text encoding. Defaults to `None`.
         timezone (tzinfo | None, optional): Local timezone. Defaults to `TZ_LOCAL`.
         format (LogFormat | None, optional): Expected input format. Defaults to `None`.
+        exclude (re.Pattern | None, optional): Pattern of filenames to exclude.
+            Defaults to `None`.
 
     Raises:
         FileNotFoundError: File `source` does not exist.
@@ -61,29 +64,31 @@ def collect(
 
         # Handle directory (instance) inputs first.
         if S_ISDIR(stat.st_mode):
+            files = []
+
             if (logfile := source / "server.log").is_file():
                 format = format or LogFormat.V1
-                yield from collect(
-                    logfile, encoding=encoding, timezone=timezone, format=format
-                )
-                return
+                files.append(logfile)
             elif (logdir := source / "logs").is_dir():
                 format = format or LogFormat.V2
-                for daily in sorted(logdir.glob("????-??-??-?.log.gz")):
-                    yield from collect(
-                        daily, encoding=encoding, timezone=timezone, format=format
-                    )
-
+                files.extend(sorted(logdir.glob("????-??-??*.log.gz")))
                 if (latest := logdir / "latest.log").is_file():
-                    yield from collect(
-                        latest, encoding=encoding, timezone=timezone, format=format
-                    )
-                return
+                    files.append(latest)
             elif (source / "server.properties").is_file():
                 warn(f"no logs found in instance '{source}'")
                 return
             else:
                 raise NotAnInstanceError(source)
+
+            for file in files:
+                yield from collect(
+                    file,
+                    encoding=encoding,
+                    timezone=timezone,
+                    format=format,
+                    exclude=exclude,
+                )
+            return
 
         if stat.st_size == 0:
             # Avoid attempting to open empty files, which is a workaround for the mmap
@@ -99,6 +104,10 @@ def collect(
     else:
         # Use the current instant.
         local_time = datetime.now().astimezone()
+
+    if exclude and any(exclude.finditer(source.__str__())):
+        remark(f"skipping excluded file '{source}'")
+        return
 
     with TextInput(source, encoding=encoding, errors="backslashreplace") as file:
         for entry in parse_logfile(file, local_time=local_time, format=format):
@@ -380,6 +389,7 @@ def _main(
                         encoding=encoding,
                         timezone=timezone,
                         format=format,
+                        exclude=exclude,
                     ),
                     f"instance '{relative}'",
                     console=STDERR,
@@ -420,6 +430,7 @@ def _main(
                                 encoding=encoding,
                                 timezone=timezone,
                                 format=format,
+                                exclude=exclude,
                             ),
                         )
                     else:
@@ -431,6 +442,7 @@ def _main(
                                     encoding=encoding,
                                     timezone=timezone,
                                     format=format,
+                                    exclude=exclude,
                                 ),
                                 f"'{input}'",
                                 console=STDERR,
