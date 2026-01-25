@@ -165,7 +165,6 @@ class _Stats(Struct):
             f"{(self.newest - self.oldest).days}", console.get_style("repr.number")
         )
         yield Segment(" days later)\n")
-        pass
 
 
 def _make_filter(
@@ -362,6 +361,39 @@ def _main(
     predicate = _make_filter(level, after, before, matches, systems)
     total = _Stats()
 
+    def _collect(source: Path, display_as: str | None = None) -> Iterable[LogEntry]:
+        entries = collect(
+            source,
+            encoding=encoding,
+            timezone=timezone,
+            format=format,
+            exclude=exclude,
+        )
+
+        if source != PIPE_PATH:
+            entries = track(
+                entries, f"in '{display_as or source}'", console=STDERR, transient=True
+            )
+
+        return filter(predicate, entries)
+
+    def _collect_all() -> Iterable[LogEntry]:
+        for input in track(
+            inputs,
+            f"processing {len(inputs)} inputs...",
+            console=STDERR,
+            transient=True,
+            show_speed=False,
+        ):
+            try:
+                yield from _collect(input)
+            except FileNotFoundError:
+                error(f"file '{input}' does not exist")
+            except NotAnInstanceError as e:
+                error(e)
+            except Exception as e:
+                error(f"in '{input}': {e.__str__()}")
+
     # Handle --recursive option.
     if recursive:
         if len(inputs) > 1:
@@ -381,94 +413,39 @@ def _main(
         for instance in find_instances(inputs[0]):
             relative = instance.relative_to(inputs[0], walk_up=True)
             stats = _Stats(instance=relative)
-            entries = filter(
-                predicate,
-                track(
-                    collect(
-                        instance,
-                        encoding=encoding,
-                        timezone=timezone,
-                        format=format,
-                        exclude=exclude,
-                    ),
-                    f"instance '{relative}'",
-                    console=STDERR,
-                    transient=True,
-                ),
-            )
 
-            if output:
-                target = (output / relative).with_suffix(suffix)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                with BinaryOutput(target, gzip=gzip) as file:
-                    for entry in entries:
+            try:
+                if output:
+                    target = (output / relative).with_suffix(suffix)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with BinaryOutput(target, gzip=gzip) as file:
+                        for entry in _collect(instance, relative.__str__()):
+                            stats.accept(entry)
+                            file.write(encoder.encode(entry))
+                            file.write(b"\n")
+                else:
+                    for entry in _collect(instance, relative.__str__()):
                         stats.accept(entry)
-                        file.write(encoder.encode(entry))
-                        file.write(b"\n")
-            else:
-                for entry in entries:
-                    stats.accept(entry)
+            except Exception as e:
+                error(f"in '{relative}': {e.__str__()}")
 
             STDERR.print(stats)
             STDERR.print()
             total += stats
     else:
-
-        def _ingest() -> Iterable[LogEntry]:
-            for input in track(
-                inputs,
-                f"processing {len(inputs)} inputs...",
-                console=STDERR,
-                transient=True,
-            ):
-                try:
-                    if input == PIPE_PATH:
-                        yield from filter(
-                            predicate,
-                            collect(
-                                input,
-                                encoding=encoding,
-                                timezone=timezone,
-                                format=format,
-                                exclude=exclude,
-                            ),
-                        )
-                    else:
-                        yield from filter(
-                            predicate,
-                            track(
-                                collect(
-                                    input,
-                                    encoding=encoding,
-                                    timezone=timezone,
-                                    format=format,
-                                    exclude=exclude,
-                                ),
-                                f"'{input}'",
-                                console=STDERR,
-                                transient=True,
-                            ),
-                        )
-                except FileNotFoundError:
-                    error(f"file '{input}' does not exist")
-                except NotAnInstanceError as e:
-                    error(e)
-                except Exception as e:
-                    error(f"in '{input}': {e.__str__()}")
-
         if output == PIPE_PATH and sys.stdout.isatty():
             remark("rendering pretty results to STDERR")
-            for entry in _ingest():
+            for entry in _collect_all():
                 total.accept(entry)
                 STDERR.print(entry)
         elif output:
             with BinaryOutput(output, gzip=gzip) as file:
-                for entry in _ingest():
+                for entry in _collect_all():
                     total.accept(entry)
                     file.write(encoder.encode(entry))
                     file.write(b"\n")
         else:
-            for entry in _ingest():
+            for entry in _collect_all():
                 total.accept(entry)
 
     STDERR.rule("Total")
