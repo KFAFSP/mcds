@@ -1,14 +1,16 @@
 """Utilities for the command line interface."""
 
 import codecs
-from datetime import datetime, tzinfo
+from datetime import date, datetime, time, timedelta, tzinfo
 from pathlib import Path
 import re
 from typing import Final
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from click import BadParameter
-
+from rich.console import RenderResult
+from rich.segment import Segment
+from rich.text import Text
 
 TZ_LOCAL: Final = datetime.now().astimezone().tzinfo
 """Local timezone."""
@@ -79,3 +81,33 @@ def regex_parser(s: str | re.Pattern) -> re.Pattern:
         return re.compile(s, re.M | re.U)
     except Exception as e:
         raise BadParameter(f"{s!r} is not a valid regular expression: {e}")
+
+
+def render_timestamp(ts: datetime | date | time) -> RenderResult:
+    """Renders an ISO8601 timestamp to the console."""
+
+    if isinstance(ts, (datetime, date)):
+        yield Text(
+            f"{ts.year:04d}-{ts.month:02d}-{ts.day:02d}", style="timestamp.date", end=""
+        )
+
+    if isinstance(ts, datetime):
+        yield Segment(" ")
+
+    if isinstance(ts, (datetime, time)):
+        yield Text(
+            f"{ts.hour:02d}:{ts.minute:02d}:{ts.second:02d}",
+            style="timestamp.time",
+            end="",
+        )
+
+    if isinstance(ts, datetime):
+        if (offset := ts.utcoffset()) is not None:
+            if offset == timedelta():
+                offset_spec = "Z"
+            else:
+                hours, remainder = divmod(offset.seconds, 3600)
+                minutes = remainder // 60
+                offset_spec = f"{hours:+03d}:{minutes:02d}"
+
+            yield Text(offset_spec, style="timestamp.timezone", end="")

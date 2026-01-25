@@ -18,22 +18,12 @@ from typing import Callable, Final, Iterator, Literal, Self
 from msgspec import Struct
 from rich.console import Console, ConsoleOptions, RenderResult
 from rich.segment import Segment
-from rich.style import Style
+from rich.text import Text
 from typer import Exit
 
 
 from .utils import relative_to_cwd
-
-
-_ERROR: Final = Segment("error: ", Style(color="red", bold=True))
-_WARNING: Final = Segment("warning: ", Style(color="magenta", bold=True))
-_REMARK: Final = Segment("remark: ", Style(color="blue", bold=True))
-_NOTE: Final = Segment("note: ", Style(color="cyan", bold=True))
-_BOLD: Final = Style(bold=True)
-_LOCATION: Final = Style(color="green", bold=True)
-_STDIN: Final = Segment("<stdin>", _LOCATION)
-_NEWLINE: Final = Segment("\n")
-_CARET: Final = Segment("^", _LOCATION)
+from .theme import THEME
 
 
 class Severity(IntEnum):
@@ -52,13 +42,9 @@ class Severity(IntEnum):
     def __rich_console__(
         self: Self, console: Console, options: ConsoleOptions
     ) -> Iterator[Segment]:
-        match self:
-            case Severity.Error:
-                yield _ERROR
-            case Severity.Warning:
-                yield _WARNING
-            case Severity.Remark:
-                yield _REMARK
+        yield Segment(
+            f"{self.name.lower()}: ", console.get_style(f"severity.{self.name}")
+        )
 
 
 class Location(Struct, omit_defaults=True):
@@ -88,7 +74,7 @@ class Location(Struct, omit_defaults=True):
         if (file := self.file) != Path("-"):
             result = file.name
         else:
-            result = _STDIN.text
+            result = "<stdin>"
 
         if (line := self.line) is not None:
             result += f":{line}"
@@ -101,15 +87,16 @@ class Location(Struct, omit_defaults=True):
         self: Self, console: Console, options: ConsoleOptions
     ) -> Iterator[Segment]:
         if (file := self.file) != Path("-"):
-            relative = relative_to_cwd(file)
-            yield Segment(relative.__str__(), _LOCATION)
+            relative = relative_to_cwd(file).__str__()
         else:
-            yield _STDIN
+            relative = "<stdin>"
+
+        yield Segment(relative.__str__(), console.get_style("location.file"))
 
         if (line := self.line) is not None:
-            yield Segment(f":{line}", _LOCATION)
+            yield Segment(f":{line}", console.get_style("location.line"))
             if (column := self.column) is not None:
-                yield Segment(f":{column}", _LOCATION)
+                yield Segment(f":{column}", console.get_style("location.column"))
 
 
 def _render_context(context: str, location: Location | None) -> RenderResult:
@@ -122,12 +109,11 @@ def _render_context(context: str, location: Location | None) -> RenderResult:
     """
     if location is not None and (line := location.line) is not None:
         prefix = f"{line:>5} "
-        yield Segment(prefix, _LOCATION)
+        yield Text(prefix, style="location.line", end="")
         yield Segment(f"| {context}")
         if (column := location.column) is not None:
-            yield _NEWLINE
-            yield Segment(f"{' ' * len(prefix)}|{' ' * column}")
-            yield _CARET
+            yield Segment(f"\n{' ' * len(prefix)}|{' ' * column}")
+            yield Text("^", style="location.column", end="")
     else:
         yield Segment(f"      | {context}")
 
@@ -156,12 +142,14 @@ class Note(Struct, omit_defaults=True):
         if (location := self.location) is not None:
             yield location
 
-        yield _NOTE
-        yield Segment(self.message)
+        yield Segment("note: ", console.get_style("severity.Note"))
+        yield Segment(self.message, console.get_style("diagnostic.Note"))
 
         if (context := self.context) is not None:
-            yield _NEWLINE
+            yield Segment("\n")
             yield from _render_context(context, self.location)
+
+        yield Segment("\n")
 
 
 class Diagnostic(Struct, omit_defaults=True):
@@ -183,22 +171,21 @@ class Diagnostic(Struct, omit_defaults=True):
     ) -> RenderResult:
         if (location := self.location) is not None:
             yield location
-            yield Segment(": ", _LOCATION)
+            yield Segment(": ", console.get_style(f"diagnostic.{self.severity}"))
 
         yield self.severity
-        yield Segment(self.message, _BOLD)
-        yield _NEWLINE
+        yield Segment(self.message, console.get_style(f"diagnostic.{self.severity}"))
+        Segment("\n")
 
         if (context := self.context) is not None:
             yield from _render_context(context, self.location)
-            yield _NEWLINE
+            Segment("\n")
 
         for note in self.notes:
             yield note
-            yield _NEWLINE
 
 
-STDERR: Final[Console] = Console(stderr=True)
+STDERR: Final[Console] = Console(stderr=True, theme=THEME)
 """Rich console that writes to `sys.stderr`."""
 
 ERROR_COUNT: Final[ContextVar[int]] = ContextVar("error_count", default=0)
@@ -268,7 +255,7 @@ def error(*args, exit: int = 0):
     """
 
     if Severity.Error >= DIAGNOSTIC_LEVEL.get():
-        STDERR.print(Severity.Error, *args, style=_BOLD)
+        STDERR.print(Severity.Error, *args, style="diagnostic.Error")
 
     if exit != 0:
         raise Exit(exit)
@@ -278,21 +265,22 @@ def warn(*args):
     """Emits a warning."""
 
     if Severity.Warning >= DIAGNOSTIC_LEVEL.get():
-        STDERR.print(Severity.Warning, *args, style=_BOLD)
+        STDERR.print(Severity.Warning, *args, style="diagnostic.Warning")
 
 
 def remark(*args):
     """Emits a remark."""
 
     if Severity.Remark >= DIAGNOSTIC_LEVEL.get():
-        STDERR.print(Severity.Remark, *args, style=_BOLD)
+        STDERR.print(Severity.Remark, *args, style="diagnostic.Remark")
 
 
 def note(*args):
     """Emits a note."""
 
     if Severity.Remark >= DIAGNOSTIC_LEVEL.get():
-        STDERR.print(_NOTE, *args)
+        STDERR.print("note: ", style="diagnostic.Note", end="")
+        STDERR.print(*args)
 
 
 def emit(diag: Diagnostic):

@@ -9,15 +9,14 @@ have evolved over the years.
 
 from datetime import datetime
 from enum import IntEnum
-from typing import Annotated, Final, Iterable, Self
+from typing import Annotated, Iterable, Self
 
 from msgspec import Meta, Struct
-from rich.color import Color, ColorType
 from rich.console import Console, ConsoleOptions, RenderResult
 from rich.segment import Segment
-from rich.style import Style
 
 from mcds.cli.diagnostic import Severity
+from mcds.cli.utils import render_timestamp
 
 
 class LogLevel(IntEnum):
@@ -59,21 +58,6 @@ class LogLevel(IntEnum):
 
         return Severity.Remark
 
-    @property
-    def color(self: Self) -> Color:
-        """Color to use for rendering this level."""
-
-        LOOKUP: Final = {
-            LogLevel.UNDEFINED: Color("gray", ColorType.STANDARD),
-            LogLevel.FATAL: Color("red", ColorType.STANDARD),
-            LogLevel.ERROR: Color("red", ColorType.STANDARD),
-            LogLevel.WARN: Color("magenta", ColorType.STANDARD),
-            LogLevel.INFO: Color("blue", ColorType.STANDARD),
-            LogLevel.TRACE: Color("cyan", ColorType.STANDARD),
-            LogLevel.DEBUG: Color("gray", ColorType.STANDARD),
-        }
-        return LOOKUP[self]
-
     @classmethod
     def _missing_(cls, value) -> "LogLevel":
         if isinstance(value, str):
@@ -91,7 +75,7 @@ class LogLevel(IntEnum):
     def __rich_console__(
         self: Self, console: Console, options: ConsoleOptions
     ) -> RenderResult:
-        yield Segment(self.name, Style(color=self.color, bold=(self == LogLevel.FATAL)))
+        yield Segment(self.name, console.get_style(f"logs.level.{self.name}"))
 
 
 class LogLevelFilter:
@@ -165,3 +149,19 @@ class LogEntry(Struct, omit_defaults=True):
             self.systems = (*self.systems, systems)
         elif systems is not None:
             self.systems = (*self.systems, *systems)
+
+    def __rich_console__(
+        self: Self, console: Console, options: ConsoleOptions
+    ) -> RenderResult:
+        yield from render_timestamp(self.timestamp)
+        yield Segment(" [")
+        yield self.level
+        yield Segment("]")
+
+        for system in self.systems:
+            yield Segment(f" [{system}]", console.get_style("logs.system"))
+
+        yield Segment(": ")
+        yield Segment(self.message, console.get_style(f"logs.entry.{self.level}"))
+        if not self.message.endswith("\n"):
+            yield Segment("\n")

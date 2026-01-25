@@ -4,16 +4,17 @@ from datetime import datetime, tzinfo
 from pathlib import Path
 import re
 from stat import S_ISDIR
+import sys
 from typing import Annotated, Callable, Final, Iterable, Iterator, Self
 
 from msgspec import Struct
 from msgspec.json import Encoder, schema as msgspec_schema
-from rich.console import Console
+from rich.console import Console, ConsoleOptions, RenderResult
 from rich.progress import track
-from rich.style import Style
+from rich.segment import Segment
 from typer import Argument, BadParameter, Option, Typer
 
-from mcds.cli.diagnostic import error, STDERR, warn
+from mcds.cli.diagnostic import error, remark, STDERR, warn
 from mcds.cli.io import BinaryOutput, PIPE_PATH, TextInput
 from mcds.cli.utils import (
     instant_callback,
@@ -22,6 +23,7 @@ from mcds.cli.utils import (
     regex_parser,
     TZ_LOCAL,
     TZ_UTC,
+    render_timestamp,
     tzinfo_parser,
 )
 from mcds.utils import find_instances, NotAnInstanceError
@@ -104,10 +106,6 @@ def collect(
             yield entry.value
 
 
-_PATH: Final = Style(color="green")
-_NUMBER: Final = Style(color="cyan", bold=True)
-
-
 def _level_parser(s: str | LogLevelFilter) -> LogLevelFilter:
     if isinstance(s, LogLevelFilter):
         return s
@@ -130,20 +128,35 @@ class _Stats(Struct):
         self.oldest = min(self.oldest, entry.timestamp)
         self.newest = max(self.newest, entry.timestamp)
 
-    def print(self: Self, console: Console):
-        if self.instance is not None:
-            console.print(f"instance: '{self.instance}'")
-        console.print(f"   count: {self.count}")
-        if self.count > 0:
-            span_days = (self.newest - self.oldest).days
-            console.print(f"  oldest: {self.oldest.isoformat(' ')}")
-            console.print(f"  newest: {self.newest.isoformat(' ')} ({span_days} days)")
-
     def __iadd__(self: Self, stats: _Stats) -> "_Stats":
         self.count += stats.count
         self.oldest = min(self.oldest, stats.oldest)
         self.newest = max(self.newest, stats.newest)
         return self
+
+    def __rich_console__(
+        self: Self, console: Console, options: ConsoleOptions
+    ) -> RenderResult:
+        if (instance := self.instance) is not None:
+            yield Segment("instance: ")
+            yield Segment(f"'{instance}'\n", console.get_style("location.file"))
+
+        yield Segment("   count: ")
+        yield Segment(f"{(count := self.count)}\n", console.get_style("repr.number"))
+
+        if count == 0:
+            return
+
+        yield Segment("  oldest: ")
+        yield from render_timestamp(self.oldest)
+        yield Segment("\n  newest: ")
+        yield from render_timestamp(self.newest)
+        yield Segment(" (")
+        yield Segment(
+            f"{(self.newest - self.oldest).days}", console.get_style("repr.number")
+        )
+        yield Segment(" days later)\n")
+        pass
 
 
 def _make_filter(
@@ -338,6 +351,7 @@ def _main(
     # Cache some things we're going to need.
     encoder = Encoder()
     predicate = _make_filter(level, after, before, matches, systems)
+    total = _Stats()
 
     # Handle --recursive option.
     if recursive:
@@ -355,7 +369,6 @@ def _main(
         # Find and process all instances.
         # FIXME: This could run in parallel, but msgspec does not support being loaded
         #        in subinterpreters yet, so its pointless for now.
-        total = _Stats()
         for instance in find_instances(inputs[0]):
             relative = instance.relative_to(inputs[0], walk_up=True)
             stats = _Stats(instance=relative)
@@ -386,59 +399,60 @@ def _main(
                 for entry in entries:
                     stats.accept(entry)
 
-            stats.print(STDERR)
+            STDERR.print(stats)
             STDERR.print()
             total += stats
+    else:
 
-        STDERR.rule("Total")
-        total.print(STDERR)
-        return
-
-    def _ingest() -> Iterable[LogEntry]:
-        for input in inputs:
-            try:
-                if input == PIPE_PATH:
-                    yield from filter(
-                        predicate,
-                        collect(
-                            input,
-                            encoding=encoding,
-                            timezone=timezone,
-                            format=format,
-                        ),
-                    )
-                else:
-                    yield from filter(
-                        predicate,
-                        track(
+        def _ingest() -> Iterable[LogEntry]:
+            for input in inputs:
+                try:
+                    if input == PIPE_PATH:
+                        yield from filter(
+                            predicate,
                             collect(
                                 input,
                                 encoding=encoding,
                                 timezone=timezone,
                                 format=format,
                             ),
-                            f"'{input}'",
-                            console=STDERR,
-                            transient=True,
-                        ),
-                    )
-            except FileNotFoundError:
-                error(f"file '{input}' does not exist")
-            except NotAnInstanceError as e:
-                error(e)
-            except Exception as e:
-                error(f"in '{input}': {e.__str__()}")
+                        )
+                    else:
+                        yield from filter(
+                            predicate,
+                            track(
+                                collect(
+                                    input,
+                                    encoding=encoding,
+                                    timezone=timezone,
+                                    format=format,
+                                ),
+                                f"'{input}'",
+                                console=STDERR,
+                                transient=True,
+                            ),
+                        )
+                except FileNotFoundError:
+                    error(f"file '{input}' does not exist")
+                except NotAnInstanceError as e:
+                    error(e)
+                except Exception as e:
+                    error(f"in '{input}': {e.__str__()}")
 
-    stats = _Stats()
-    if output:
-        with BinaryOutput(output, gzip=gzip) as file:
+        if output == PIPE_PATH and sys.stdout.isatty():
+            remark("rendering pretty results to STDERR")
             for entry in _ingest():
-                stats.accept(entry)
-                file.write(encoder.encode(entry))
-                file.write(b"\n")
-    else:
-        for entry in _ingest():
-            stats.accept(entry)
+                total.accept(entry)
+                STDERR.print(entry)
+        elif output:
+            with BinaryOutput(output, gzip=gzip) as file:
+                for entry in _ingest():
+                    total.accept(entry)
+                    file.write(encoder.encode(entry))
+                    file.write(b"\n")
+        else:
+            for entry in _ingest():
+                total.accept(entry)
 
     STDERR.rule("Total")
-    stats.print(STDERR)
+    STDERR.print(total)
