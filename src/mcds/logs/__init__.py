@@ -405,7 +405,12 @@ def _main(
     else:
 
         def _ingest() -> Iterable[LogEntry]:
-            for input in inputs:
+            for input in track(
+                inputs,
+                f"processing {len(inputs)} inputs...",
+                console=STDERR,
+                transient=True,
+            ):
                 try:
                     if input == PIPE_PATH:
                         yield from filter(
