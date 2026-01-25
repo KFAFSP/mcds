@@ -7,16 +7,16 @@ The `LogEntry` is the common supertype of the logging formats used by Minecraft,
 have evolved over the years.
 """
 
-from datetime import datetime
 from enum import IntEnum
-from typing import Annotated, Iterable, Self
+from typing import Iterable, Self
 
-from msgspec import Meta, Struct
+from msgspec import Struct
 from rich.console import Console, ConsoleOptions, RenderResult
 from rich.segment import Segment
 
 from mcds.cli.diagnostic import Severity
 from mcds.cli.utils import render_timestamp
+from mcds.utils import Instant
 
 
 class LogLevel(IntEnum):
@@ -120,7 +120,7 @@ class LogLevelFilter:
 class LogEntry(Struct, omit_defaults=True):
     """Represents an entry in a Minecraft server logfile."""
 
-    timestamp: Annotated[datetime, Meta(tz=True)]
+    timestamp: Instant
     """Timestamp of the entry, with UTC offset."""
     level: LogLevel
     """LogLevel indicating the severity."""

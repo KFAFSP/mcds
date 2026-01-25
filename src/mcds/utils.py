@@ -1,7 +1,17 @@
 """Shared utilities."""
 
+from datetime import datetime
 from pathlib import Path
-from typing import Iterator, Self
+import re
+from typing import Annotated, Final, Iterator, Self
+
+from msgspec import Meta
+
+Instant = Annotated[datetime, Meta(tz=True)]
+"""Represents an instant in time."""
+
+
+_SNAKE_CASE_PATTERN: Final = re.compile(r"([a-z0-9])([A-Z])")
 
 
 class NotAnInstanceError(Exception):
@@ -26,3 +36,18 @@ def find_instances(root: Path, *, recursive: bool = True) -> Iterator[Path]:
             continue
 
         yield from find_instances(subdir, recursive=True)
+
+
+def camel_case(id: str) -> str:
+    """Converts an identifier into camelCase."""
+
+    return f"{id[0].lower()}{id[1:]}"
+
+
+def snake_case(id: str) -> str:
+    """Converts an identifier into snake_case."""
+
+    def _replace(m: re.Match) -> str:
+        return f"{m[0]}_{m[1]}"
+
+    return _SNAKE_CASE_PATTERN.sub(_replace, id).lower()
