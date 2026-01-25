@@ -5,12 +5,19 @@ from pathlib import Path
 import re
 from stat import S_ISDIR
 import sys
-from typing import Annotated, Callable, Iterable, Iterator, Self
+from typing import Annotated, Callable, Final, Iterable, Iterator, Self
 
 from msgspec import Struct
 from msgspec.json import Encoder, schema as msgspec_schema
-from rich.console import Console, ConsoleOptions, RenderResult
-from rich.progress import track
+from rich.console import Console, ConsoleOptions, Group, RenderResult
+from rich.live import Live
+from rich.progress import (
+    BarColumn,
+    Progress,
+    TaskProgressColumn,
+    TextColumn,
+    TimeElapsedColumn,
+)
 from rich.segment import Segment
 from typer import Argument, BadParameter, Option, Typer
 
@@ -29,6 +36,16 @@ from mcds.cli.utils import (
 from mcds.utils import find_instances, NotAnInstanceError
 from .model import LogEntry, LogLevel, LogLevelFilter
 from .parser import LogFormat, parse_logfile
+
+_INPUT_PROGRESS: Final = Progress(
+    BarColumn(),
+    TaskProgressColumn(show_speed=True),
+    TextColumn("in '{task.description}'"),
+)
+_TOTAL_PROGRESS: Final = Progress(
+    BarColumn(), TimeElapsedColumn(), TextColumn("processing {task.total} inputs")
+)
+_PROGRESS_GROUP: Final = Group(_INPUT_PROGRESS, _TOTAL_PROGRESS)
 
 
 def collect(
@@ -360,6 +377,9 @@ def _main(
     encoder = Encoder()
     predicate = _make_filter(level, after, before, matches, systems)
     total = _Stats()
+    live = Live(_PROGRESS_GROUP, console=STDERR, transient=True)
+    input_task = _INPUT_PROGRESS.add_task("", start=False, total=None)
+    total_task = _TOTAL_PROGRESS.add_task("", start=False, total=len(inputs))
 
     def _collect(source: Path, display_as: str | None = None) -> Iterable[LogEntry]:
         entries = collect(
@@ -370,21 +390,17 @@ def _main(
             exclude=exclude,
         )
 
-        if source != PIPE_PATH:
-            entries = track(
-                entries, f"in '{display_as or source}'", console=STDERR, transient=True
-            )
-
-        return filter(predicate, entries)
+        _INPUT_PROGRESS.reset(input_task, description=display_as or source.__str__())
+        try:
+            for entry in filter(predicate, entries):
+                yield entry
+                _INPUT_PROGRESS.advance(input_task)
+        finally:
+            _INPUT_PROGRESS.stop_task(input_task)
 
     def _collect_all() -> Iterable[LogEntry]:
-        for input in track(
-            inputs,
-            f"processing {len(inputs)} inputs...",
-            console=STDERR,
-            transient=True,
-            show_speed=False,
-        ):
+        _TOTAL_PROGRESS.start_task(total_task)
+        for input in inputs:
             try:
                 yield from _collect(input)
             except FileNotFoundError:
@@ -393,6 +409,8 @@ def _main(
                 error(e)
             except Exception as e:
                 error(f"in '{input}': {e.__str__()}")
+            _TOTAL_PROGRESS.advance(total_task)
+        _TOTAL_PROGRESS.stop_task(total_task)
 
     # Handle --recursive option.
     if recursive:
@@ -404,12 +422,19 @@ def _main(
                 "--recursive requires an input directory", param_hint="INPUT"
             )
 
+        if output == PIPE_PATH:
+            raise BadParameter(
+                "--recursive must output to a directory", param_hint="OUTPUT"
+            )
+
         # Cache the output filename suffix.
         suffix = ".jsonl.gz" if gzip else ".jsonl"
 
         # Find and process all instances.
         # FIXME: This could run in parallel, but msgspec does not support being loaded
         #        in subinterpreters yet, so its pointless for now.
+        live.start()
+        _TOTAL_PROGRESS.reset(total_task, description="processing instances...")
         for instance in find_instances(inputs[0]):
             relative = instance.relative_to(inputs[0], walk_up=True)
             stats = _Stats(instance=relative)
@@ -435,19 +460,23 @@ def _main(
     else:
         if output == PIPE_PATH and sys.stdout.isatty():
             remark("rendering pretty results to STDERR")
+            live.start()
             for entry in _collect_all():
                 total.accept(entry)
                 STDERR.print(entry)
         elif output:
             with BinaryOutput(output, gzip=gzip) as file:
+                live.start()
                 for entry in _collect_all():
                     total.accept(entry)
                     file.write(encoder.encode(entry))
                     file.write(b"\n")
         else:
+            live.start()
             for entry in _collect_all():
                 total.accept(entry)
 
+    live.stop()
     STDERR.rule("Total")
     STDERR.print(total)
 
