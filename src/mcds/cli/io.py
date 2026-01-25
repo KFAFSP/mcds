@@ -125,7 +125,8 @@ class BinaryInput(IOBase, BinaryIO):
         self.close()
 
     def close(self: Self):
-        self._raw.close()
+        if self._raw is not None:
+            self._raw.close()
 
     def fileno(self: Self) -> int:
         return self._file.fileno()
@@ -215,7 +216,8 @@ class TextInput(TextIO):
         self.close()
 
     def close(self: Self):
-        self._text.close()
+        if self._text is not None:
+            self._text.close()
 
     def readable(self: Self) -> bool:
         return True
@@ -374,7 +376,8 @@ class BinaryOutput(IOBase, BinaryIO):
         self.close()
 
     def close(self: Self):
-        self._raw.close()
+        if self._raw is not None:
+            self._raw.close()
 
         if self._keep is False and self._filename != PIPE_PATH:
             self._filename.unlink(missing_ok=True)
@@ -495,10 +498,12 @@ class TextOutput(TextIO):
 
     def __exit__(self: Self, ex_type, ex_value, ex_trace):
         self.close()
-        self._raw.__exit__(ex_type, ex_value, ex_trace)
+        if self._raw is not None:
+            self._raw.__exit__(ex_type, ex_value, ex_trace)
 
     def close(self: Self, success: bool = True):
-        self._text.close()
+        if self._text is not None:
+            self._text.close()
 
     def writable(self: Self) -> bool:
         return True
