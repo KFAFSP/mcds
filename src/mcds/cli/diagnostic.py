@@ -13,7 +13,7 @@ buffers, unlike LLVM.
 from contextvars import ContextVar
 from enum import IntEnum
 from pathlib import Path
-from typing import Callable, Final, Iterator, Literal, Self
+from typing import Callable, Final, Iterable, Iterator, Literal, Self
 
 from msgspec import Struct
 from rich.console import Console, ConsoleOptions, RenderableType, RenderResult
@@ -248,45 +248,104 @@ See `DiagnosticHandler` for more information on handlers.
 """
 
 
-def error(*args, exit: int = 0):
+def error(
+    message: str,
+    *,
+    location: Location | None = None,
+    context: RenderableType | None = None,
+    notes: Iterable[Note] = (),
+    exit: int = 0,
+):
     """Emits an error, and optionally terminates the program.
 
     Args:
+        message (str): Message string.
+        location (Location | None, optional): Attached `Location`. Defaults to `None`.
+        context (RenderableType | None, optional): Attached context at the location.
+            Defaults to `None`.
+        notes (Iterable[Note], optional): Notes attached to this diagnostic.
+            Defaults to `()`.
         exit (int, optional): Terminates the program with the given code if non-zero.
             Defaults to 0.
     """
 
-    if Severity.Error >= DIAGNOSTIC_LEVEL.get():
-        STDERR.print(Severity.Error, *args, style="diagnostic.Error")
+    emit(
+        Diagnostic(
+            Severity.Error,
+            message,
+            location=location,
+            context=context,
+            notes=tuple(notes),
+        )
+    )
 
     if exit != 0:
         raise Exit(exit)
 
 
-def warn(*args):
-    """Emits a warning."""
+def warn(
+    message: str,
+    *,
+    location: Location | None = None,
+    context: RenderableType | None = None,
+    notes: Iterable[Note] = (),
+):
+    """Emits a warning.
 
-    if Severity.Warning >= DIAGNOSTIC_LEVEL.get():
-        STDERR.print(Severity.Warning, *args, style="diagnostic.Warning")
+    Args:
+        message (str): Message string.
+        location (Location | None, optional): Attached `Location`. Defaults to `None`.
+        context (RenderableType | None, optional): Attached context at the location.
+            Defaults to `None`.
+        notes (Iterable[Note], optional): Notes attached to this diagnostic.
+            Defaults to `()`.
+    """
+
+    emit(
+        Diagnostic(
+            Severity.Warning,
+            message,
+            location=location,
+            context=context,
+            notes=tuple(notes),
+        )
+    )
 
 
-def remark(*args):
-    """Emits a remark."""
+def remark(
+    message: str,
+    *,
+    location: Location | None = None,
+    context: RenderableType | None = None,
+    notes: Iterable[Note] = (),
+):
+    """Emits a remark.
 
-    if Severity.Remark >= DIAGNOSTIC_LEVEL.get():
-        STDERR.print(Severity.Remark, *args, style="diagnostic.Remark")
+    Args:
+        message (str): Message string.
+        location (Location | None, optional): Attached `Location`. Defaults to `None`.
+        context (RenderableType | None, optional): Attached context at the location.
+            Defaults to `None`.
+        notes (Iterable[Note], optional): Notes attached to this diagnostic.
+            Defaults to `()`.
+    """
 
-
-def note(*args):
-    """Emits a note."""
-
-    if Severity.Remark >= DIAGNOSTIC_LEVEL.get():
-        STDERR.print("note: ", style="diagnostic.Note", end="")
-        STDERR.print(*args)
+    emit(
+        Diagnostic(
+            Severity.Remark,
+            message,
+            location=location,
+            context=context,
+            notes=tuple(notes),
+        )
+    )
 
 
 def emit(diag: Diagnostic):
     """Emits a `Diagnostic` using the current handler."""
 
-    if not DIAGNOSTIC_HANDLER.get()(diag):
-        error("unhandled diagnostic", 1)
+    if DIAGNOSTIC_HANDLER.get()(diag):
+        return
+
+    STDERR.print(Severity.Error, "unhandled diagnostic")
+    raise Exit(1)

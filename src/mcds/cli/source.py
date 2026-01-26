@@ -49,7 +49,8 @@ class SourceText(str):
         self: Self,
         severity: Severity,
         message: object,
-        notes: Iterable[Note] | None = None,
+        *,
+        notes: Iterable[Note] = (),
     ) -> Diagnostic:
         """Creates a `Diagnostic` for this `SourceText`."""
 
@@ -58,23 +59,23 @@ class SourceText(str):
             str(message),
             location=self.location,
             context=self[:-1] if self.endswith("\n") else self,
-            notes=tuple(notes or tuple()),
+            notes=tuple(notes),
         )
 
-    def error(self: Self, message: object, notes: Iterable[Note] | None = None):
+    def error(self: Self, message: object, *, notes: Iterable[Note] = ()):
         """Emits an error `Diagnostic` for this `SourceText`."""
 
-        emit(self.diag(Severity.Error, message, notes))
+        emit(self.diag(Severity.Error, message, notes=notes))
 
-    def warn(self: Self, message: object, notes: Iterable[Note] | None = None):
+    def warn(self: Self, message: object, *, notes: Iterable[Note] = ()):
         """Emits a warning `Diagnostic` for this `SourceText`."""
 
-        emit(self.diag(Severity.Warning, message, notes))
+        emit(self.diag(Severity.Warning, message, notes=notes))
 
-    def remark(self: Self, message: object, notes: Iterable[Note] | None = None):
+    def remark(self: Self, message: object, *, notes: Iterable[Note] = ()):
         """Emits a remark `Diagnostic` for this `SourceText`."""
 
-        emit(self.diag(Severity.Remark, message, notes))
+        emit(self.diag(Severity.Remark, message, notes=notes))
 
 
 def _split_chunks(input: Iterator[str]) -> Iterator[str]:

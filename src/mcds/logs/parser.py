@@ -205,7 +205,7 @@ def parse_logfile(
                 last_entry = Parsed(line.location, entry)
                 break
         except ParseError as e:
-            line.at(e.offset).warn(e, Note.of_cause(e.cause))
+            line.at(e.offset).warn(e, notes=Note.of_cause(e.cause))
             continue
 
         line.warn("unable to match entry pattern")
@@ -224,6 +224,6 @@ def parse_logfile(
             yield last_entry
             last_entry = Parsed(line.location, entry)
         except ParseError as e:
-            line.at(e.offset).warn(e, Note.of_cause(e.cause))
+            line.at(e.offset).warn(e, notes=Note.of_cause(e.cause))
 
     yield last_entry
