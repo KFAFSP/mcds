@@ -441,7 +441,7 @@ def _main(
 
             try:
                 if output:
-                    target = (output / relative).with_suffix(suffix)
+                    target = (output / relative).with_suffix(relative.suffix + suffix)
                     target.parent.mkdir(parents=True, exist_ok=True)
                     with BinaryOutput(target, gzip=gzip) as file:
                         for entry in _collect(instance, relative.__str__()):
