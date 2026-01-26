@@ -3,13 +3,11 @@
 from datetime import datetime, tzinfo
 from pathlib import Path
 import re
-from stat import S_ISDIR
 import sys
-from typing import Annotated, Callable, Final, Iterable, Iterator, Self
+from typing import Annotated, Final, Iterable
 
-from msgspec import Struct
 from msgspec.json import Encoder, schema as msgspec_schema
-from rich.console import Console, ConsoleOptions, Group, RenderResult
+from rich.console import Console, Group
 from rich.live import Live
 from rich.progress import (
     BarColumn,
@@ -18,11 +16,14 @@ from rich.progress import (
     TextColumn,
     TimeElapsedColumn,
 )
-from rich.segment import Segment
+from rich.text import Text
 from typer import Argument, BadParameter, Option, Typer
 
-from mcds.cli.diagnostic import error, ERROR_COUNT, remark, STDERR, warn
-from mcds.cli.io import BinaryOutput, PIPE_PATH, TextInput
+from .collect import collect, make_filter, Stats
+from .model import LogEntry, LogLevel, LogLevelFilter
+from .parser import LogFormat
+from mcds.cli.diagnostic import error, ERROR_COUNT, remark, STDERR
+from mcds.cli.io import BinaryOutput, PIPE_PATH
 from mcds.cli.utils import (
     instant_callback,
     encoding_callback,
@@ -30,12 +31,9 @@ from mcds.cli.utils import (
     regex_parser,
     TZ_LOCAL,
     TZ_UTC,
-    render_timestamp,
     tzinfo_parser,
 )
 from mcds.utils import find_instances, NotAnInstanceError
-from .model import LogEntry, LogLevel, LogLevelFilter
-from .parser import LogFormat, parse_logfile
 
 _INPUT_PROGRESS: Final = Progress(
     BarColumn(),
@@ -48,90 +46,6 @@ _TOTAL_PROGRESS: Final = Progress(
 _PROGRESS_GROUP: Final = Group(_INPUT_PROGRESS, _TOTAL_PROGRESS)
 
 
-def collect(
-    source: Path,
-    *,
-    encoding: str | None = None,
-    timezone: tzinfo | None = TZ_LOCAL,
-    format: LogFormat | None = None,
-    exclude: re.Pattern | None = None,
-) -> Iterator[LogEntry]:
-    """Collects `LogEntry`s from the specified source.
-
-    Args:
-        source (Path): Source file or instance directory.
-        encoding (str | None, optional): Source text encoding. Defaults to `None`.
-        timezone (tzinfo | None, optional): Local timezone. Defaults to `TZ_LOCAL`.
-        format (LogFormat | None, optional): Expected input format. Defaults to `None`.
-        exclude (re.Pattern | None, optional): Pattern of filenames to exclude.
-            Defaults to `None`.
-
-    Raises:
-        FileNotFoundError: File `source` does not exist.
-        NotAnInstanceError: Directory `source` is not a Minecraft server instance.
-
-    Yields:
-        LogEntry: Collected `LogEntry` in pseudo-chronological order.
-    """
-
-    # Handle sources expected on the file system.
-    if source != PIPE_PATH:
-        # This will raise a FileNotFoundError if the input doesn't exist.
-        stat = source.stat()
-
-        # Handle directory (instance) inputs first.
-        if S_ISDIR(stat.st_mode):
-            files = []
-
-            if (logfile := source / "server.log").is_file():
-                format = format or LogFormat.V1
-                files.append(logfile)
-            elif (logdir := source / "logs").is_dir():
-                format = format or LogFormat.V2
-                files.extend(sorted(logdir.glob("????-??-??*.log.gz")))
-                if (latest := logdir / "latest.log").is_file():
-                    files.append(latest)
-            elif (source / "server.properties").is_file():
-                warn(f"no logs found in instance '{source}'")
-                return
-            else:
-                raise NotAnInstanceError(source)
-
-            for file in files:
-                yield from collect(
-                    file,
-                    encoding=encoding,
-                    timezone=timezone,
-                    format=format,
-                    exclude=exclude,
-                )
-            return
-
-        if stat.st_size == 0:
-            # Avoid attempting to open empty files, which is a workaround for the mmap
-            # bug on Windows platforms.
-            return
-
-        # Infer the local time the entries are relative to.
-        local_time = datetime.fromtimestamp(stat.st_mtime).astimezone(timezone)
-        try:
-            local_time = datetime.fromisoformat(source.name[0:10]).astimezone(timezone)
-        except ValueError:
-            pass
-    else:
-        # Use the current instant.
-        local_time = datetime.now().astimezone()
-
-    if exclude and any(exclude.finditer(source.__str__())):
-        remark(f"skipping excluded file '{source}'")
-        return
-
-    with TextInput(source, encoding=encoding, errors="backslashreplace") as file:
-        for entry in parse_logfile(file, local_time=local_time, format=format):
-            # We're throwing away the locations here.
-            yield entry.value
-
-
 def _level_parser(s: str | LogLevelFilter) -> LogLevelFilter:
     if isinstance(s, LogLevelFilter):
         return s
@@ -141,76 +55,6 @@ def _level_parser(s: str | LogLevelFilter) -> LogLevelFilter:
     except KeyError:
         ALLOWED = [x.name for x in LogLevel] + ["ALL", "NONE"]
         raise BadParameter(f"{s!r} is not one of {', '.join(ALLOWED)}")
-
-
-class _Stats(Struct):
-    count: int = 0
-    oldest: datetime = datetime.max.replace(tzinfo=TZ_UTC)
-    newest: datetime = datetime.min.replace(tzinfo=TZ_UTC)
-    instance: Path | None = None
-
-    def accept(self: Self, entry: LogEntry):
-        self.count += 1
-        self.oldest = min(self.oldest, entry.timestamp)
-        self.newest = max(self.newest, entry.timestamp)
-
-    def __iadd__(self: Self, stats: _Stats) -> "_Stats":
-        self.count += stats.count
-        self.oldest = min(self.oldest, stats.oldest)
-        self.newest = max(self.newest, stats.newest)
-        return self
-
-    def __rich_console__(
-        self: Self, console: Console, options: ConsoleOptions
-    ) -> RenderResult:
-        if (instance := self.instance) is not None:
-            yield Segment("instance: ")
-            yield Segment(f"'{instance}'\n", console.get_style("location.file"))
-
-        yield Segment("   count: ")
-        yield Segment(f"{(count := self.count)}\n", console.get_style("repr.number"))
-
-        if count == 0:
-            return
-
-        yield Segment("  oldest: ")
-        yield from render_timestamp(self.oldest)
-        yield Segment("\n  newest: ")
-        yield from render_timestamp(self.newest)
-        yield Segment(" (")
-        yield Segment(
-            f"{(self.newest - self.oldest).days}", console.get_style("repr.number")
-        )
-        yield Segment(" days later)\n")
-
-
-def _make_filter(
-    level: LogLevelFilter,
-    after: datetime | None,
-    before: datetime | None,
-    matches: re.Pattern | None,
-    systems: re.Pattern | None,
-) -> Callable[[LogEntry], bool]:
-    filters: list[Callable[[LogEntry], bool]] = []
-    if level.is_none:
-        return lambda x: False
-    elif not level.is_all:
-        filters.append(lambda x: level.matches(x.level))
-    if after is not None:
-        if after.tzinfo is None:
-            after = after.astimezone()
-        filters.append(lambda x: x.timestamp >= after)
-    if before is not None:
-        if before.tzinfo is None:
-            before = before.astimezone()
-        filters.append(lambda x: x.timestamp <= before)
-    if matches is not None:
-        filters.append(lambda x: any(matches.finditer(x.message)))
-    if systems is not None:
-        filters.append(
-            lambda x: any(map(lambda y: any(systems.finditer(y)), x.systems))
-        )
-    return lambda x: all(map(lambda y: y(x), filters))
 
 
 app = Typer()
@@ -375,8 +219,10 @@ def _main(
 
     # Cache some things we're going to need.
     encoder = Encoder()
-    predicate = _make_filter(level, after, before, matches, systems)
-    total = _Stats()
+    predicate = make_filter(
+        level=level, after=after, before=before, matches=matches, systems=systems
+    )
+    total = Stats()
     live = Live(_PROGRESS_GROUP, console=STDERR, transient=True)
     input_task = _INPUT_PROGRESS.add_task("", start=False, total=None)
     total_task = _TOTAL_PROGRESS.add_task("", start=False, total=len(inputs))
@@ -406,7 +252,7 @@ def _main(
             except FileNotFoundError:
                 error(f"file '{input}' does not exist")
             except NotAnInstanceError as e:
-                error(e)
+                error(f"{e}")
             except Exception as e:
                 error(f"in '{input}': {e.__str__()}")
             _TOTAL_PROGRESS.advance(total_task)
@@ -437,7 +283,7 @@ def _main(
         _TOTAL_PROGRESS.reset(total_task, description="processing instances...")
         for instance in find_instances(inputs[0]):
             relative = instance.relative_to(inputs[0], walk_up=True)
-            stats = _Stats(instance=relative)
+            stats = Stats()
 
             try:
                 if output:
@@ -445,15 +291,20 @@ def _main(
                     target.parent.mkdir(parents=True, exist_ok=True)
                     with BinaryOutput(target, gzip=gzip) as file:
                         for entry in _collect(instance, relative.__str__()):
-                            stats.accept(entry)
+                            stats += entry
                             file.write(encoder.encode(entry))
                             file.write(b"\n")
                 else:
                     for entry in _collect(instance, relative.__str__()):
-                        stats.accept(entry)
+                        stats += entry
             except Exception as e:
                 error(f"in '{relative}': {e.__str__()}")
 
+            STDERR.print(
+                Text("instance:", end=""),
+                Text(f"'{instance}'", style="location.file"),
+                highlight=False,
+            )
             STDERR.print(stats)
             STDERR.print()
             total += stats
@@ -462,19 +313,19 @@ def _main(
             remark("rendering pretty results to STDERR")
             live.start()
             for entry in _collect_all():
-                total.accept(entry)
+                total += entry
                 STDERR.print(entry)
         elif output:
             with BinaryOutput(output, gzip=gzip) as file:
                 live.start()
                 for entry in _collect_all():
-                    total.accept(entry)
+                    total += entry
                     file.write(encoder.encode(entry))
                     file.write(b"\n")
         else:
             live.start()
             for entry in _collect_all():
-                total.accept(entry)
+                total += entry
 
     live.stop()
     STDERR.rule("Total")
