@@ -16,11 +16,10 @@ from pathlib import Path
 from typing import Callable, Final, Iterator, Literal, Self
 
 from msgspec import Struct
-from rich.console import Console, ConsoleOptions, RenderResult
+from rich.console import Console, ConsoleOptions, RenderableType, RenderResult
 from rich.segment import Segment
 from rich.text import Text
 from typer import Exit
-
 
 from .utils import relative_to_cwd
 from .theme import THEME
@@ -99,11 +98,11 @@ class Location(Struct, omit_defaults=True):
                 yield Segment(f":{column}", console.get_style("location.column"))
 
 
-def _render_context(context: str, location: Location | None) -> RenderResult:
+def _render_context(context: RenderableType, location: Location | None) -> RenderResult:
     """Renders a diagnostic context for rich consoles.
 
     Args:
-        context (str):  Context string, which must be the line if `location` is valid.
+        context (RenderableType):  Context, which must be the line if `location` is valid.
         location (Location | None, optional): `Location` attached to the context.
             Defaults to `None`.
     """
@@ -113,9 +112,12 @@ def _render_context(context: str, location: Location | None) -> RenderResult:
         yield Segment(f"| {context}")
         if (column := location.column) is not None:
             yield Segment(f"\n{' ' * len(prefix)}|{' ' * column}")
-            yield Text("^", style="location.column", end="")
+            yield Text("^", style="location.column")
+    elif isinstance(context, str):
+        yield Segment(f"      | {context}\n")
     else:
-        yield Segment(f"      | {context}")
+        yield Segment("      | ")
+        yield context
 
 
 class Note(Struct, omit_defaults=True):
@@ -125,7 +127,7 @@ class Note(Struct, omit_defaults=True):
     """Message string."""
     location: Location | None = None
     """Attached location (optional)."""
-    context: str | None = None
+    context: RenderableType | None = None
     """Attached context at the location (optional)."""
 
     @classmethod
@@ -141,6 +143,7 @@ class Note(Struct, omit_defaults=True):
     ) -> RenderResult:
         if (location := self.location) is not None:
             yield location
+            yield Segment(": ", console.get_style("diagnostic.Note"))
 
         yield Segment("note: ", console.get_style("severity.Note"))
         yield Segment(self.message, console.get_style("diagnostic.Note"))
@@ -148,8 +151,8 @@ class Note(Struct, omit_defaults=True):
         if (context := self.context) is not None:
             yield Segment("\n")
             yield from _render_context(context, self.location)
-
-        yield Segment("\n")
+        else:
+            yield Segment("\n")
 
 
 class Diagnostic(Struct, omit_defaults=True):
@@ -161,7 +164,7 @@ class Diagnostic(Struct, omit_defaults=True):
     """Message string."""
     location: Location | None = None
     """Attached `Location` (optional)."""
-    context: str | None = None
+    context: RenderableType | None = None
     """Attached context at the location (optional)."""
     notes: tuple[Note, ...] = ()
     """Notes attached to this diagnostic (optional)."""
@@ -179,7 +182,6 @@ class Diagnostic(Struct, omit_defaults=True):
 
         if (context := self.context) is not None:
             yield from _render_context(context, self.location)
-            yield Segment("\n")
 
         for note in self.notes:
             yield note
