@@ -12,6 +12,7 @@ THEME: Final = Theme(
         "severity.Remark": "blue bold",
         "severity.Note": "cyan bold",
         # Diagnostic Location components.
+        "location": "bold green",
         "location.file": "bold green",
         "location.line": "bold green",
         "location.column": "bold green",

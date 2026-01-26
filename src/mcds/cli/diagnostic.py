@@ -143,7 +143,7 @@ class Note(Struct, omit_defaults=True):
     ) -> RenderResult:
         if (location := self.location) is not None:
             yield location
-            yield Segment(": ", console.get_style("diagnostic.Note"))
+            yield Segment(": ", console.get_style("location"))
 
         yield Segment("note: ", console.get_style("severity.Note"))
         yield Segment(self.message, console.get_style("diagnostic.Note"))
@@ -174,7 +174,7 @@ class Diagnostic(Struct, omit_defaults=True):
     ) -> RenderResult:
         if (location := self.location) is not None:
             yield location
-            yield Segment(": ", console.get_style(f"diagnostic.{self.severity}"))
+            yield Segment(": ", console.get_style("location"))
 
         yield self.severity
         yield Segment(self.message, console.get_style(f"diagnostic.{self.severity}"))
