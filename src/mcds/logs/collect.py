@@ -4,82 +4,18 @@ from datetime import datetime, tzinfo
 from pathlib import Path
 import re
 from stat import S_ISDIR
-from typing import Callable, Iterator, Self
+from typing import Iterator, Self
 
 from msgspec import Struct
 from rich.console import Console, ConsoleOptions, RenderResult
 from rich.segment import Segment
 
-from .model import LogEntry, LogLevelFilter
+from .model import LogEntry
 from .parser import LogFormat, parse_logfile
 from mcds.cli.diagnostic import remark, warn
 from mcds.cli.io import PIPE_PATH, TextInput
 from mcds.cli.utils import TZ_LOCAL, TZ_UTC, render_timestamp
 from mcds.utils import NotAnInstanceError
-
-
-def _contradiction(entry: LogEntry) -> bool:
-    return False
-
-
-def _tautology(entry: LogEntry) -> bool:
-    return True
-
-
-def make_filter(
-    *conjunction: Callable[[LogEntry], bool],
-    level: LogLevelFilter = LogLevelFilter("ALL"),
-    after: datetime | None = None,
-    before: datetime | None = None,
-    matches: re.Pattern | None = None,
-    systems: re.Pattern | None = None,
-) -> Callable[[LogEntry], bool]:
-    """Creates a conjunctive filter for `LogEntry`s.
-
-    Args:
-        level (LogLevelFilter, optional): Minimum severity level.
-            Defaults to `ALL`.
-        after (datetime | None, optional): Oldest timestamp (inclusive).
-            Defaults to `None`.
-        before (datetime | None, optional): Newest timestamp (inclusive).
-            Defaults to `None`.
-        matches (re.Pattern | None, optional): Required message pattern.
-            Defaults to `None`.
-        systems (re.Pattern | None, optional): Required system(s) pattern.
-            Defaults to `None`.
-
-    Returns:
-        Callable[[LogEntry], bool]: Filter predicate.
-    """
-
-    terms = [*conjunction]
-
-    if level.is_none or _contradiction in terms:
-        return _contradiction
-
-    if not level.is_all:
-        terms.append(lambda x: level.matches(x.level))
-
-    if after is not None:
-        if after.tzinfo is None:
-            after = after.astimezone()
-        terms.append(lambda x: x.timestamp >= after)
-
-    if before is not None:
-        if before.tzinfo is None:
-            before = before.astimezone()
-        terms.append(lambda x: x.timestamp <= before)
-
-    if matches is not None:
-        terms.append(lambda x: any(matches.finditer(x.message)))
-
-    if systems is not None:
-        terms.append(lambda x: any(map(lambda y: any(systems.finditer(y)), x.systems)))
-
-    if len(terms) == 0:
-        return _tautology
-
-    return lambda x: all(map(lambda term: term(x), terms))
 
 
 class Stats(Struct):

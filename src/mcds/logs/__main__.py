@@ -19,7 +19,8 @@ from rich.progress import (
 from rich.text import Text
 from typer import Argument, BadParameter, Option, Typer
 
-from .collect import collect, make_filter, Stats
+from .collect import collect, Stats
+from .filter import make_filter
 from .model import LogEntry, LogLevel, LogLevelFilter
 from .parser import LogFormat
 from mcds.cli.diagnostic import error, ERROR_COUNT, remark, STDERR
@@ -153,7 +154,7 @@ def _main(
         ),
     ] = LogLevelFilter("ALL"),
     after: Annotated[
-        datetime,
+        datetime | None,
         Option(
             "--after",
             "-A",
@@ -163,9 +164,9 @@ def _main(
             metavar="ISO-8601",
             rich_help_panel="Filtering",
         ),
-    ] = datetime.min.replace(tzinfo=TZ_UTC),
+    ] = None,
     before: Annotated[
-        datetime,
+        datetime | None,
         Option(
             "--before",
             "-B",
@@ -175,7 +176,7 @@ def _main(
             metavar="ISO-8601",
             rich_help_panel="Filtering",
         ),
-    ] = datetime.max.replace(tzinfo=TZ_UTC),
+    ] = None,
     matches: Annotated[
         re.Pattern | None,
         Option(

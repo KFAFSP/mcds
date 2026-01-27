@@ -12,6 +12,8 @@ from rich.console import RenderResult
 from rich.segment import Segment
 from rich.text import Text
 
+from mcds.utils import Instant
+
 TZ_LOCAL: Final = datetime.now().astimezone().tzinfo
 """Local timezone."""
 TZ_UTC: Final = ZoneInfo("UTC")
@@ -48,10 +50,10 @@ def encoding_callback(s: str) -> str:
         raise BadParameter(f"unknown encoding {s!r}")
 
 
-def instant_callback(dt: datetime) -> datetime:
+def instant_callback(dt: datetime | None) -> Instant | None:
     """Ensures that the input has a fixed timezone."""
 
-    if dt.tzinfo is None:
+    if dt is not None and dt.tzinfo is None:
         return dt.astimezone()
 
     return dt
