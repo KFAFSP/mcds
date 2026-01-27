@@ -79,7 +79,7 @@ def make_filter(
     if len(terms) == 0:
         return _tautology
 
-    return lambda x: any(map(lambda term: term(x), terms))
+    return lambda x: all(map(lambda term: term(x), terms))
 
 
 class Stats(Struct):
