@@ -280,7 +280,8 @@ def _main(
         # Find and process all instances.
         # FIXME: This could run in parallel, but msgspec does not support being loaded
         #        in subinterpreters yet, so its pointless for now.
-        live.start()
+        if not STDERR.quiet:
+            live.start()
         _TOTAL_PROGRESS.reset(total_task, description="processing instances...")
         for instance in find_instances(inputs[0]):
             relative = instance.relative_to(inputs[0], walk_up=True)
@@ -312,19 +313,22 @@ def _main(
     else:
         if output == PIPE_PATH and sys.stdout.isatty():
             remark("rendering pretty results to STDERR")
-            live.start()
+            if not STDERR.quiet:
+                live.start()
             for entry in _collect_all():
                 total += entry
                 STDERR.print(entry)
         elif output:
             with BinaryOutput(output, gzip=gzip) as file:
-                live.start()
+                if not STDERR.quiet:
+                    live.start()
                 for entry in _collect_all():
                     total += entry
                     file.write(encoder.encode(entry))
                     file.write(b"\n")
         else:
-            live.start()
+            if not STDERR.quiet:
+                live.start()
             for entry in _collect_all():
                 total += entry
 
