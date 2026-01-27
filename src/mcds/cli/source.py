@@ -7,24 +7,51 @@ being read. For convenience, the `as_source` function can be used to obtain an
 `Iterable[SourceText]` from sources that aren't files.
 """
 
+from dataclasses import dataclass
 from inspect import getframeinfo, stack
 from pathlib import Path
-from typing import Generic, Iterable, Iterator, overload, Self, TypeVar
+from typing import Generic, Iterable, Iterator, cast, overload, Self, TypeVar
 
 from msgspec import Struct
 
 from .diagnostic import Diagnostic, emit, Location, Note, Severity
 
 
+@dataclass(init=False, repr=False, eq=False, frozen=True, slots=True)
 class SourceText(str):
     """Represents a piece of text in a source file."""
 
     location: Location
     """Location of this text in the source file."""
 
-    def __new__(cls, s: str, location: Location) -> "SourceText":
-        result = super().__new__(cls, s)
-        result.location = location
+    @overload
+    def __new__(cls, text: str, location: Location) -> "SourceText": ...
+
+    @overload
+    def __new__(
+        cls,
+        text: bytes | bytearray,
+        location: Location,
+        *,
+        encoding: str,
+        errors: str = "strict",
+    ): ...
+
+    def __new__(
+        cls,
+        text: str | bytes | bytearray,
+        location: Location,
+        *,
+        encoding: str | None = None,
+        errors: str = "strict",
+    ) -> "SourceText":
+        if encoding is None:
+            result = super().__new__(cls, text)
+        else:
+            result = super().__new__(
+                cls, cast(bytes | bytearray, text), encoding=encoding, errors=errors
+            )
+        object.__setattr__(result, "location", location)
         return result
 
     @property
