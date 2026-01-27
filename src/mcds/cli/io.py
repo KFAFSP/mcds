@@ -226,26 +226,32 @@ class TextInput(TextIO):
         return self._text.tell()
 
     def read(self: Self, n: int = -1) -> SourceText:
-        location = self.location
         text = self._text.read(n)
+        line = self._line
+        column = self._column
 
         pos: int = 0
         while (sep := text.find("\n", pos)) != -1:
-            self._line += 1
-            self._column = 1
+            line += 1
+            column = 1
             pos = sep + 1
 
-        self._column += len(text) - pos
-        return SourceText(text, location)
+        self._line = line
+        self._column = column + len(text) - pos
+        return SourceText(text, Location(self._raw._filename, line, column))
 
     def readline(self: Self, limit: int = -1) -> SourceText:
-        location = self.location
-        if (line := self._text.readline(limit)).endswith("\n"):
-            self._line += 1
+        text = self._text.readline(limit)
+        line = self._line
+        column = self._column
+
+        if text.endswith("\n"):
+            self._line = line + 1
             self._column = 1
         else:
-            self._column += len(line)
-        return SourceText(line, location)
+            self._column = column + len(text)
+
+        return SourceText(text, Location(self._raw._filename, line, column))
 
     def readlines(self: Self, hint: int = -1) -> list[str]:
         if len(lines := self._text.readlines(hint)) != 0:
@@ -257,11 +263,11 @@ class TextInput(TextIO):
         return self
 
     def __next__(self: Self) -> SourceText:
-        location = self.location
         text = next(self._text)
-        self._line += 1
+        self._line = (line := self._line) + 1
+        column = self._column
         self._column = 1
-        return SourceText(text, location)
+        return SourceText(text, Location(self._raw._filename, line, column))
 
     # def __getattr__(self: Self, name: str):
     #    return getattr(self._text, name)
