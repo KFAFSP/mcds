@@ -25,7 +25,13 @@ class SourceText(str):
     """Location of this text in the source file."""
 
     @overload
-    def __new__(cls, text: str, location: Location) -> "SourceText": ...
+    def __new__(cls, text: str, location: Location) -> "SourceText":
+        """Obtains `SourceText` from a string and a `Location`.
+
+        Args:
+            text (str): Text in the source file.
+            location (Location): Location in the source file.
+        """
 
     @overload
     def __new__(
@@ -35,7 +41,15 @@ class SourceText(str):
         *,
         encoding: str,
         errors: str = "strict",
-    ): ...
+    ):
+        """Obtains `SourceText` by decoding bytes and a `Location`.
+
+        Args:
+            text (bytes | bytesarray): Bytes in the source file.
+            location (Location): Location in the source file.
+            encoding (str): String encoding to use.
+            errors (str, optional): Error handling behavior. Defaults to `"strict"`.
+        """
 
     def __new__(
         cls,
@@ -89,20 +103,29 @@ class SourceText(str):
             notes=tuple(notes),
         )
 
+    def note(self: Self, message: object) -> Note:
+        """Creates a `Note` for this `SourceText`."""
+
+        return Note(
+            str(message),
+            location=self.location,
+            context=self[:-1] if self.endswith("\n") else self,
+        )
+
     def error(self: Self, message: object, *, notes: Iterable[Note] = ()):
         """Emits an error `Diagnostic` for this `SourceText`."""
 
-        emit(self.diag(Severity.Error, message, notes=notes))
+        emit(self.diag(Severity.ERROR, message, notes=notes))
 
     def warn(self: Self, message: object, *, notes: Iterable[Note] = ()):
         """Emits a warning `Diagnostic` for this `SourceText`."""
 
-        emit(self.diag(Severity.Warning, message, notes=notes))
+        emit(self.diag(Severity.WARNING, message, notes=notes))
 
     def remark(self: Self, message: object, *, notes: Iterable[Note] = ()):
         """Emits a remark `Diagnostic` for this `SourceText`."""
 
-        emit(self.diag(Severity.Remark, message, notes=notes))
+        emit(self.diag(Severity.REMARK, message, notes=notes))
 
 
 def _split_chunks(input: Iterator[str]) -> Iterator[str]:

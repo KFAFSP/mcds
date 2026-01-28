@@ -1,61 +1,39 @@
 """Main entry point for the Minecraft server logfile utility."""
 
-from datetime import datetime, tzinfo
+from datetime import datetime
 from pathlib import Path
 import re
 import sys
-from typing import Annotated, Final, Iterable
+from typing import Annotated, Iterable
 
+from click import ParamType
 from msgspec.json import Encoder, schema as msgspec_schema
-from rich.console import Console, Group
-from rich.live import Live
-from rich.progress import (
-    BarColumn,
-    Progress,
-    TaskProgressColumn,
-    TextColumn,
-    TimeElapsedColumn,
-)
-from rich.text import Text
-from typer import Argument, BadParameter, Option, Typer
+from rich.console import Console
+from typer import Option, Typer
 
-from .collect import collect, Stats
-from .filter import make_filter
-from .model import LogEntry, LogLevel, LogLevelFilter
-from .parser import LogFormat
-from mcds.cli.diagnostic import error, ERROR_COUNT, remark, STDERR
+from mcds.cli.source import Parsed
+
+from .collect import Stats, with_logs
+from .filter import contradiction, make_filter, tautology
+from .model import LogEntry, LogLevelFilter
+from mcds.cli.diagnostic import remark, STDERR, warn
 from mcds.cli.io import BinaryOutput, PIPE_PATH
-from mcds.cli.utils import (
-    instant_callback,
-    encoding_callback,
-    ISO8601_FORMATS,
-    regex_parser,
-    TZ_LOCAL,
-    TZ_UTC,
-    tzinfo_parser,
-)
-from mcds.utils import find_instances, NotAnInstanceError
-
-_INPUT_PROGRESS: Final = Progress(
-    BarColumn(),
-    TaskProgressColumn(show_speed=True),
-    TextColumn("in '{task.description}'"),
-)
-_TOTAL_PROGRESS: Final = Progress(
-    BarColumn(), TimeElapsedColumn(), TextColumn("processing {task.total} inputs")
-)
-_PROGRESS_GROUP: Final = Group(_INPUT_PROGRESS, _TOTAL_PROGRESS)
+from mcds.cli.main import run
+from mcds.cli.utils import instant_callback, ISO8601_FORMATS, regex_parser
 
 
-def _level_parser(s: str | LogLevelFilter) -> LogLevelFilter:
-    if isinstance(s, LogLevelFilter):
-        return s
+class LogLevelFilterType(ParamType):
+    name = "LEVEL"
 
-    try:
-        return LogLevelFilter(s.upper())
-    except KeyError:
-        ALLOWED = [x.name for x in LogLevel] + ["ALL", "NONE"]
-        raise BadParameter(f"{s!r} is not one of {', '.join(ALLOWED)}")
+    def convert(self, value: str | int, param, ctx) -> int:
+        if isinstance(value, int):
+            return value
+
+        try:
+            return LogLevelFilter[value.upper()].value
+        except KeyError:
+            ALLOWED = ", ".join(member.name for member in LogLevelFilter)
+            self.fail(f"{value!r} is not one of {ALLOWED}", param, ctx)
 
 
 app = Typer()
@@ -72,16 +50,10 @@ app = Typer()
     a JSON schema. This tool can collect logs in any format (including logs
     compressed with gzip) and produce JSON.""",
 )
+@with_logs
 def _main(
-    inputs: Annotated[
-        list[Path],
-        Argument(
-            allow_dash=True,
-            metavar="INPUT",
-            help="Input file or directory, or '-' for stdin.",
-            rich_help_panel="In- and Output",
-        ),
-    ] = [PIPE_PATH],
+    log_entries: Iterable[Parsed[LogEntry]],
+    *,
     output: Annotated[
         Path | None,
         Option(
@@ -93,66 +65,17 @@ def _main(
             rich_help_panel="In- and Output",
         ),
     ] = None,
-    encoding: Annotated[
-        str,
-        Option(
-            "--encoding",
-            metavar="ENCODING",
-            callback=encoding_callback,
-            help="Text encoding of the input logfiles.",
-            rich_help_panel="In- and Output",
-        ),
-    ] = "utf-8",
-    timezone: Annotated[
-        tzinfo,
-        Option(
-            "--timezone",
-            metavar="TZINFO",
-            parser=tzinfo_parser,
-            help="Timezone in which to interpret local timestamps.",
-            rich_help_panel="In- and Output",
-        ),
-    ] = TZ_LOCAL or TZ_UTC,
-    exclude: Annotated[
-        re.Pattern | None,
-        Option(
-            "--exclude",
-            "-E",
-            metavar="REGEX",
-            parser=regex_parser,
-            help="Excludes files with paths matching a regular expresion.",
-            rich_help_panel="In- and Output",
-        ),
-    ] = None,
-    recursive: Annotated[
-        bool,
-        Option(
-            "--recursive",
-            "-r",
-            help="Recursively detect instances in the input directory.",
-            rich_help_panel="In- and Output",
-        ),
-    ] = False,
-    format: Annotated[
-        LogFormat | None,
-        Option(
-            "--format",
-            "-f",
-            help="Format of the input logfiles, defaults to auto-detect.",
-            rich_help_panel="In- and Output",
-        ),
-    ] = None,
     level: Annotated[
-        LogLevelFilter,
+        int,  # FIXME: Typer/Click will just set the parameter to None otherwise???
         Option(
             "--level",
             "-L",
             metavar="LEVEL",
-            parser=_level_parser,
+            click_type=LogLevelFilterType(),
             help="Filters for a minimum severity level.",
             rich_help_panel="Filtering",
         ),
-    ] = LogLevelFilter("ALL"),
+    ] = LogLevelFilter.ALL,
     after: Annotated[
         datetime | None,
         Option(
@@ -218,132 +141,43 @@ def _main(
         stdout.print_json(data=msgspec_schema(LogEntry))
         return
 
-    # Cache some things we're going to need.
-    encoder = Encoder()
+    # Unwrap the log entries.
+    logs = map(lambda x: x.value, log_entries)
+
+    # Handle filter options.
     predicate = make_filter(
-        level=level, after=after, before=before, matches=matches, systems=systems
+        level=LogLevelFilter(level),
+        after=after,
+        before=before,
+        matches=matches,
+        systems=systems,
     )
+    if predicate == contradiction:
+        warn("filter excludes all log entries")
+    if predicate != tautology:
+        logs = filter(predicate, logs)
+
     total = Stats()
-    live = Live(_PROGRESS_GROUP, console=STDERR, transient=True)
-    input_task = _INPUT_PROGRESS.add_task("", start=False, total=None)
-    total_task = _TOTAL_PROGRESS.add_task("", start=False, total=len(inputs))
+    if not STDERR.quiet:
+        logs = map(lambda x: total.__iadd__(x) and x, logs)
 
-    def _collect(source: Path, display_as: str | None = None) -> Iterable[LogEntry]:
-        entries = collect(
-            source,
-            encoding=encoding,
-            timezone=timezone,
-            format=format,
-            exclude=exclude,
-        )
-
-        _INPUT_PROGRESS.reset(input_task, description=display_as or source.__str__())
-        try:
-            for entry in filter(predicate, entries):
-                yield entry
-                _INPUT_PROGRESS.advance(input_task)
-        finally:
-            _INPUT_PROGRESS.stop_task(input_task)
-
-    def _collect_all() -> Iterable[LogEntry]:
-        _TOTAL_PROGRESS.start_task(total_task)
-        for input in inputs:
-            try:
-                yield from _collect(input)
-            except FileNotFoundError:
-                error(f"file '{input}' does not exist")
-            except NotAnInstanceError as e:
-                error(f"{e}")
-            except Exception as e:
-                error(f"in '{input}': {e.__str__()}")
-            _TOTAL_PROGRESS.advance(total_task)
-        _TOTAL_PROGRESS.stop_task(total_task)
-
-    # Handle --recursive option.
-    if recursive:
-        if len(inputs) > 1:
-            raise BadParameter("--recursive requires single input", param_hint="INPUT")
-
-        if not inputs[0].is_dir():
-            raise BadParameter(
-                "--recursive requires an input directory", param_hint="INPUT"
-            )
-
-        if output == PIPE_PATH:
-            raise BadParameter(
-                "--recursive must output to a directory", param_hint="OUTPUT"
-            )
-
-        # Cache the output filename suffix.
-        suffix = ".jsonl.gz" if gzip else ".jsonl"
-
-        # Find and process all instances.
-        # FIXME: This could run in parallel, but msgspec does not support being loaded
-        #        in subinterpreters yet, so its pointless for now.
-        if not STDERR.quiet:
-            live.start()
-        _TOTAL_PROGRESS.reset(total_task, description="processing instances...")
-        for instance in find_instances(inputs[0]):
-            relative = instance.relative_to(inputs[0], walk_up=True)
-            stats = Stats()
-
-            try:
-                if output:
-                    target = (output / relative).with_suffix(relative.suffix + suffix)
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    with BinaryOutput(target, gzip=gzip) as file:
-                        for entry in _collect(instance, relative.__str__()):
-                            stats += entry
-                            file.write(encoder.encode(entry))
-                            file.write(b"\n")
-                else:
-                    for entry in _collect(instance, relative.__str__()):
-                        stats += entry
-            except Exception as e:
-                error(f"in '{relative}': {e.__str__()}")
-
-            STDERR.print(
-                Text("instance:", end=""),
-                Text(f"'{instance}'", style="location.file"),
-                highlight=False,
-            )
-            STDERR.print(stats)
-            STDERR.print()
-            total += stats
+    if output == PIPE_PATH and sys.stdout.isatty():
+        remark("rendering pretty results to STDERR")
+        for entry in logs:
+            STDERR.print(entry)
+    elif output:
+        encoder = Encoder()
+        with BinaryOutput(output, gzip=gzip) as file:
+            for entry in logs:
+                file.write(encoder.encode(entry))
+                file.write(b"\n")
     else:
-        if output == PIPE_PATH and sys.stdout.isatty():
-            remark("rendering pretty results to STDERR")
-            if not STDERR.quiet:
-                live.start()
-            for entry in _collect_all():
-                total += entry
-                STDERR.print(entry)
-        elif output:
-            with BinaryOutput(output, gzip=gzip) as file:
-                if not STDERR.quiet:
-                    live.start()
-                for entry in _collect_all():
-                    total += entry
-                    file.write(encoder.encode(entry))
-                    file.write(b"\n")
-        else:
-            if not STDERR.quiet:
-                live.start()
-            for entry in _collect_all():
-                total += entry
+        for entry in logs:
+            pass
 
-    live.stop()
     STDERR.rule("Total")
     STDERR.print(total)
 
 
 if __name__ == "__main__":
-    try:
-        app()
-    except SystemExit as e:
-        if e.code != 0:
-            exit(e.code)
-
-    # Check for non-zero ERROR_COUNT to indicate a run failure regardless.
-    num_errors = ERROR_COUNT.get()
-    exit(0 if num_errors == 0 else 1)
+    run(app)

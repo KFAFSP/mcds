@@ -10,15 +10,19 @@ from mcds.utils import Instant
 
 
 def contradiction(entry: LogEntry) -> bool:
+    """Matches no `LogEntry`."""
+
     return False
 
 
 def tautology(entry: LogEntry) -> bool:
+    """Matches all `LogEntry`s."""
+
     return True
 
 
 def make_filter(
-    level: LogLevelFilter = LogLevelFilter("ALL"),
+    level: LogLevelFilter = LogLevelFilter.ALL,
     *,
     after: Instant | None = None,
     before: Instant | None = None,
@@ -27,6 +31,9 @@ def make_filter(
     name: str = "<mcds.logs.filter>",
 ) -> Callable[[LogEntry], bool]:
     """Compiles a conjunctive filter for `LogEntry`s.
+
+    If the compiler can infer that the filter is trivial, it will return either
+    `contradiction` or `tautology` to allow detection of this result.
 
     Args:
         level (LogLevelFilter, optional): Minimum severity level.
@@ -46,11 +53,13 @@ def make_filter(
         Callable[[LogEntry], bool]: Filter predicate.
     """
 
-    if level.is_none or (before is not None and after is not None and after > before):
+    if level <= LogLevelFilter.NONE or (
+        before is not None and after is not None and after > before
+    ):
         return contradiction
 
     if (
-        level.is_all
+        level >= LogLevelFilter.ALL
         and after is None
         and before is None
         and matches is None
@@ -67,15 +76,17 @@ def make_filter(
         globals[name] = value
         return ast.Name(name, ast.Load())
 
+    # result = entry.level <= level
     terms: list[ast.expr] = [
         ast.Compare(
             ast.Attribute(entry, "level", ast.Load()),
             [ast.LtE()],
-            [make_constant(level.value)],
+            [make_constant(level)],
         )
     ]
 
     if after is not None:
+        # result = result and entry.timestamp >= after
         terms.append(
             ast.Compare(
                 ast.Attribute(entry, "timestamp", ast.Load()),
@@ -85,6 +96,7 @@ def make_filter(
         )
 
     if before is not None:
+        # result = result and entry.timestamp <= before
         terms.append(
             ast.Compare(
                 ast.Attribute(entry, "timestamp", ast.Load()),
@@ -94,6 +106,7 @@ def make_filter(
         )
 
     if matches is not None:
+        # result = result and matches.search(entry.message) is not None
         search = ast.Attribute(make_constant(matches), "search", ast.Load())
         terms.append(
             ast.Compare(
@@ -108,11 +121,18 @@ def make_filter(
     )
 
     if systems is not None:
+        # if not result:
+        #   return False
         body.append(
             ast.If(
                 ast.UnaryOp(ast.Not(), conjunction), [ast.Return(ast.Constant(False))]
             )
         )
+
+        # for system in entry.systems:
+        #   if systems.search(system) is not None:
+        #     return True
+        # return False
         search = ast.Attribute(make_constant(systems), "search", ast.Load())
         system_is_not_none = ast.Compare(
             ast.Call(search, [ast.Name("system", ast.Load())]),
@@ -128,6 +148,7 @@ def make_filter(
         )
         body.append(ast.Return(ast.Constant(False)))
     else:
+        # return result
         body.append(ast.Return(conjunction))
 
     module = ast.fix_missing_locations(

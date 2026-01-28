@@ -16,14 +16,14 @@ from rich.segment import Segment
 
 from mcds.cli.diagnostic import Severity
 from mcds.cli.utils import render_timestamp
-from mcds.utils import Instant
+from mcds.utils import ExtendEnumMeta, Instant
 
 
 class LogLevel(IntEnum):
     """Represents the ordered severity level of a log message.
 
     Levels are mapped to their integer priorities, with lower numbers indicating
-    _higher_ priorities. The special `UNDEFINED` level exists to indicate that no
+    *higher* priorities. The special `UNDEFINED` level exists to indicate that no
     level could be determined, and has the highest priority so that it will appear
     in all filters.
     """
@@ -52,23 +52,12 @@ class LogLevel(IntEnum):
             raise ValueError("Level is undefined.")
 
         if self <= LogLevel.ERROR:
-            return Severity.Error
+            return Severity.ERROR
 
         if self == LogLevel.WARN:
-            return Severity.Warning
+            return Severity.WARNING
 
-        return Severity.Remark
-
-    @classmethod
-    def _missing_(cls, value) -> "LogLevel":
-        if isinstance(value, str):
-            value = value.upper()
-            if value in LogLevel:
-                return LogLevel[value]
-            else:
-                raise ValueError(f"{value!r} is not a valid LogLevel")
-
-        raise TypeError(f"cannot parse {value!r} as LogLevel")
+        return Severity.REMARK
 
     def __str__(self: Self) -> str:
         return self.name
@@ -79,42 +68,21 @@ class LogLevel(IntEnum):
         yield Segment(self.name, console.get_style(f"logs.level.{self.name}"))
 
 
-class LogLevelFilter:
-    """Implements a filter predicate for `LogLevel`s."""
+class LogLevelFilter(IntEnum, metaclass=ExtendEnumMeta, base_enum=LogLevel):
+    """Filter for `LogLevel`s."""
 
-    value: int
-
-    def __init__(self: Self, value: LogLevel | str):
-        if isinstance(value, str):
-            value = value.upper()
-            if value == "NONE":
-                self.value = 0
-            elif value == "ALL":
-                self.value = 0xFFFFFFFF
-            else:
-                self.value = LogLevel[value]
-            return
-
-        self.value = value
-
-    @property
-    def is_none(self: Self) -> bool:
-        return self.value <= LogLevel.UNDEFINED
-
-    @property
-    def is_all(self: Self) -> bool:
-        return self.value >= LogLevel.TRACE
-
-    def matches(self: Self, value: LogLevel) -> bool:
-        return value <= self.value
+    ALL = max(LogLevel) + 1
+    """Matches all levels."""
+    NONE = min(LogLevel) - 1
+    """Matches none of the levels."""
 
     def __str__(self: Self) -> str:
-        if self.is_all:
-            return "ALL"
-        elif self.is_none:
-            return "NONE"
+        return self.name
 
-        return LogLevel(self.value).__str__()
+    def __rich_console__(
+        self: Self, console: Console, options: ConsoleOptions
+    ) -> RenderResult:
+        yield Segment(self.name, console.get_style(f"logs.level.{self.name}"))
 
 
 class LogEntry(Struct, omit_defaults=True):

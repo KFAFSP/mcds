@@ -7,20 +7,20 @@ from rich.theme import Theme
 THEME: Final = Theme(
     {
         # Diagnostic severity labels.
-        "severity.Error": "red bold",
-        "severity.Warning": "magenta bold",
-        "severity.Remark": "blue bold",
-        "severity.Note": "cyan bold",
+        "severity.ERROR": "red bold",
+        "severity.WARNING": "magenta bold",
+        "severity.REMARK": "blue bold",
+        "severity.NOTE": "cyan bold",
         # Diagnostic Location components.
         "location": "bold green",
         "location.file": "bold green",
         "location.line": "bold green",
         "location.column": "bold green",
         # Diagnostic messages.
-        "diagnostic.Error": "bold",
-        "diagnostic.Warning": "bold",
-        "diagnostic.Remark": "bold",
-        "diagnostic.Note": "bold",
+        "diagnostic.ERROR": "bold",
+        "diagnostic.WARNING": "bold",
+        "diagnostic.REMARK": "bold",
+        "diagnostic.NOTE": "bold",
         # Timestamps.
         "timestamp.date": "bold cyan",
         "timestamp.time": "bold cyan3",
@@ -44,3 +44,4 @@ THEME: Final = Theme(
         "logs.system": "grey70 italic",
     }
 )
+"""Default rich theme for the application."""

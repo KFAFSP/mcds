@@ -28,11 +28,11 @@ from .theme import THEME
 class Severity(IntEnum):
     """Indicates a diagnostic severity level."""
 
-    Error = 1
+    ERROR = 1
     """An error that will eventually cause the program to exit with code 1."""
-    Warning = 0
+    WARNING = 0
     """A warning that indicates potentially undesired behavior or data loss."""
-    Remark = -1
+    REMARK = -1
     """An informative remark with no bearing on the program result."""
 
     def __str__(self: Self) -> str:
@@ -106,6 +106,7 @@ def _render_context(context: RenderableType, location: Location | None) -> Rende
         location (Location | None, optional): `Location` attached to the context.
             Defaults to `None`.
     """
+
     if location is not None and (line := location.line) is not None:
         prefix = f"{line:>5} "
         yield Text(prefix, style="location.line", end="")
@@ -145,8 +146,8 @@ class Note(Struct, omit_defaults=True):
             yield location
             yield Segment(": ", console.get_style("location"))
 
-        yield Segment("note: ", console.get_style("severity.Note"))
-        yield Segment(self.message, console.get_style("diagnostic.Note"))
+        yield Segment("note: ", console.get_style("severity.NOTE"))
+        yield Segment(self.message, console.get_style("diagnostic.NOTE"))
 
         if (context := self.context) is not None:
             yield Segment("\n")
@@ -197,7 +198,7 @@ DIAGNOSTIC_LEVEL_QUIET: Final = 100
 """Value for DIAGNOSTIC_LEVEL that suppresses all diagnostics."""
 
 DIAGNOSTIC_LEVEL: Final[ContextVar[Severity | Literal[100]]] = ContextVar(
-    "diagnostic_level", default=Severity.Warning
+    "diagnostic_level", default=Severity.WARNING
 )
 """Configures a severity filter for the default `diagnostic_handler`."""
 
@@ -230,7 +231,7 @@ def diagnostic_handler(diag: Diagnostic) -> bool:
         `True`
     """
 
-    if diag.severity == Severity.Error:
+    if diag.severity == Severity.ERROR:
         ERROR_COUNT.set(ERROR_COUNT.get() + 1)
 
     if diag.severity >= DIAGNOSTIC_LEVEL.get():
@@ -271,7 +272,7 @@ def error(
 
     emit(
         Diagnostic(
-            Severity.Error,
+            Severity.ERROR,
             message,
             location=location,
             context=context,
@@ -303,7 +304,7 @@ def warn(
 
     emit(
         Diagnostic(
-            Severity.Warning,
+            Severity.WARNING,
             message,
             location=location,
             context=context,
@@ -332,7 +333,7 @@ def remark(
 
     emit(
         Diagnostic(
-            Severity.Remark,
+            Severity.REMARK,
             message,
             location=location,
             context=context,
@@ -347,5 +348,5 @@ def emit(diag: Diagnostic):
     if DIAGNOSTIC_HANDLER.get()(diag):
         return
 
-    STDERR.print(Severity.Error, "unhandled diagnostic")
+    STDERR.print(Severity.ERROR, "unhandled diagnostic")
     raise Exit(1)

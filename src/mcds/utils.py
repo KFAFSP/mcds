@@ -1,6 +1,7 @@
 """Shared utilities."""
 
 from datetime import datetime
+from enum import EnumMeta
 from pathlib import Path
 import re
 from typing import Annotated, Final, Iterator, Self
@@ -51,3 +52,12 @@ def snake_case(id: str) -> str:
         return f"{m[0]}_{m[1]}"
 
     return _SNAKE_CASE_PATTERN.sub(_replace, id).lower()
+
+
+class ExtendEnumMeta(EnumMeta):
+    """Allows extending an enum with new members."""
+
+    def __new__(mcls, cls, bases, classdict, *, base_enum):
+        members = {member.name: member.value for member in base_enum}
+        classdict.update(members)
+        return super().__new__(mcls, cls, bases, classdict)
