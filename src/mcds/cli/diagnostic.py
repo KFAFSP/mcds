@@ -10,10 +10,11 @@ This also allows diagnostics to show contexts that are not present in any memory
 buffers, unlike LLVM.
 """
 
+from collections.abc import Callable, Iterable, Iterator
 from contextvars import ContextVar
 from enum import IntEnum
 from pathlib import Path
-from typing import Callable, Final, Iterable, Iterator, Literal, Self
+from typing import Final, Literal, Self
 
 from msgspec import Struct
 from rich.console import Console, ConsoleOptions, RenderableType, RenderResult
@@ -188,21 +189,21 @@ class Diagnostic(Struct, omit_defaults=True):
             yield note
 
 
-STDERR: Final[Console] = Console(stderr=True, theme=THEME)
+STDERR: Final = Console(stderr=True, theme=THEME)
 """Rich console that writes to `sys.stderr`."""
 
-ERROR_COUNT: Final[ContextVar[int]] = ContextVar("error_count", default=0)
+ERROR_COUNT: Final = ContextVar[int]("error_count", default=0)
 """Tracks the number of errors emitted by the default `diagnostic_handler`."""
 
 DIAGNOSTIC_LEVEL_QUIET: Final = 100
 """Value for DIAGNOSTIC_LEVEL that suppresses all diagnostics."""
 
-DIAGNOSTIC_LEVEL: Final[ContextVar[Severity | Literal[100]]] = ContextVar(
+DIAGNOSTIC_LEVEL: Final = ContextVar[Severity | Literal[100]](
     "diagnostic_level", default=Severity.WARNING
 )
 """Configures a severity filter for the default `diagnostic_handler`."""
 
-DiagnosticHandler = Callable[[Diagnostic], bool]
+type DiagnosticHandler = Callable[[Diagnostic], bool]
 """Type of a diagnostic handler function.
 
 A `DiagnosticHandler` processes diagnostics emitted by the program. The handler
@@ -240,7 +241,7 @@ def diagnostic_handler(diag: Diagnostic) -> bool:
     return True
 
 
-DIAGNOSTIC_HANDLER: Final[ContextVar[DiagnosticHandler]] = ContextVar(
+DIAGNOSTIC_HANDLER: Final = ContextVar[DiagnosticHandler](
     "diagnostic_handler", default=diagnostic_handler
 )
 """Installs a global diagnostic handler.

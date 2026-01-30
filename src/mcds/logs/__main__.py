@@ -1,10 +1,11 @@
 """Main entry point for the Minecraft server logfile utility."""
 
+from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
 import re
 import sys
-from typing import Annotated, Iterable
+from typing import Annotated
 
 from click import ParamType
 from msgspec.json import Encoder, schema as msgspec_schema

@@ -88,7 +88,7 @@ def regex_parser(s: str | re.Pattern) -> re.Pattern:
 def render_timestamp(ts: datetime | date | time) -> RenderResult:
     """Renders an ISO8601 timestamp to the console."""
 
-    if isinstance(ts, (datetime, date)):
+    if not isinstance(ts, time):
         yield Text(
             f"{ts.year:04d}-{ts.month:02d}-{ts.day:02d}", style="timestamp.date", end=""
         )
@@ -96,7 +96,7 @@ def render_timestamp(ts: datetime | date | time) -> RenderResult:
     if isinstance(ts, datetime):
         yield Segment(" ")
 
-    if isinstance(ts, (datetime, time)):
+    if not isinstance(ts, date):
         yield Text(
             f"{ts.hour:02d}:{ts.minute:02d}:{ts.second:02d}",
             style="timestamp.time",

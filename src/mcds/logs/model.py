@@ -7,8 +7,9 @@ The `LogEntry` is the common supertype of the logging formats used by Minecraft,
 have evolved over the years.
 """
 
+from collections.abc import Iterable
 from enum import IntEnum
-from typing import Iterable, Self
+from typing import Self
 
 from msgspec import Struct
 from rich.console import Console, ConsoleOptions, RenderResult

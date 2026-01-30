@@ -7,10 +7,11 @@ being read. For convenience, the `as_source` function can be used to obtain an
 `Iterable[SourceText]` from sources that aren't files.
 """
 
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from inspect import getframeinfo, stack
 from pathlib import Path
-from typing import Generic, Iterable, Iterator, cast, overload, Self, TypeVar
+from typing import cast, overload, Self
 
 from msgspec import Struct
 
@@ -25,13 +26,14 @@ class SourceText(str):
     """Location of this text in the source file."""
 
     @overload
-    def __new__(cls, text: str, location: Location) -> "SourceText":
+    def __new__(cls, text: str, location: Location) -> SourceText:
         """Obtains `SourceText` from a string and a `Location`.
 
         Args:
             text (str): Text in the source file.
             location (Location): Location in the source file.
         """
+        ...
 
     @overload
     def __new__(
@@ -41,7 +43,7 @@ class SourceText(str):
         *,
         encoding: str,
         errors: str = "strict",
-    ):
+    ) -> SourceText:
         """Obtains `SourceText` by decoding bytes and a `Location`.
 
         Args:
@@ -50,6 +52,7 @@ class SourceText(str):
             encoding (str): String encoding to use.
             errors (str, optional): Error handling behavior. Defaults to `"strict"`.
         """
+        ...
 
     def __new__(
         cls,
@@ -58,7 +61,7 @@ class SourceText(str):
         *,
         encoding: str | None = None,
         errors: str = "strict",
-    ) -> "SourceText":
+    ) -> SourceText:
         if encoding is None:
             result = super().__new__(cls, text)
         else:
@@ -214,10 +217,7 @@ def as_source(
         yield SourceText(buffer + "\n", Location(file, line, column - len(buffer)))
 
 
-T = TypeVar("T")
-
-
-class Parsed(Generic[T], Struct):
+class Parsed[T](Struct, frozen=True):
     """Stores a parsed object together with the `Location` it was obtained from."""
 
     location: Location
@@ -254,6 +254,7 @@ class ParseError(ValueError):
             cause (Exception | None, optional): Underlying cause of the error.
                 Defaults to `None`.
         """
+        ...
 
     @overload
     def __init__(
@@ -273,6 +274,7 @@ class ParseError(ValueError):
             cause (Exception | None, optional): Underlying cause of the error.
                 Defaults to `None`.
         """
+        ...
 
     def __init__(
         self: Self,

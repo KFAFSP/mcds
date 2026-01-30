@@ -5,10 +5,11 @@ The `Collector` abstract the task of parsing a set of inputs (files or instances
 expects to work on parsed `LogEntry`s.
 """
 
+from collections.abc import Iterable, Iterator
 from datetime import datetime, tzinfo
 from pathlib import Path
 from stat import S_ISDIR
-from typing import Annotated, Final, Iterable, Iterator, Protocol, Self
+from typing import Annotated, Final, Protocol, Self
 
 from msgspec import Struct
 from rich.console import Console, ConsoleOptions, Group, RenderResult
@@ -23,13 +24,13 @@ from rich.progress import (
 from rich.segment import Segment
 from typer import Argument, Option
 
-from mcds.cli.source import Parsed
 
 from .model import LogEntry
 from .parser import LogFormat, parse_logfile
 from mcds.cli.diagnostic import STDERR, error, warn
 from mcds.cli.io import PIPE_PATH, TextInput
 from mcds.cli.main import wraps_entry_point
+from mcds.cli.source import Parsed
 from mcds.cli.utils import (
     TZ_LOCAL,
     TZ_UTC,
@@ -244,12 +245,12 @@ class Collector:
             return self._rich_iter()
 
 
-class WithLogsEntryPoint(Protocol):
+class _WithLogsEntryPoint(Protocol):
     @staticmethod
     def __call__(*, log_entries: Iterable[Parsed[LogEntry]]): ...
 
 
-def with_logs(entry_point: WithLogsEntryPoint):
+def with_logs(entry_point: _WithLogsEntryPoint):
     """Wraps a CLI entry point to collect log entries."""
 
     @wraps_entry_point(entry_point, "log_entries")

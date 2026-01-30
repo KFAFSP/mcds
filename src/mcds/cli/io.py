@@ -18,12 +18,13 @@ The `TextOutput` class implements a text writer ontop of an underlying  `BinaryO
 that otherwise provides no special features.
 """
 
+from collections.abc import Iterable, Iterator
 from gzip import BadGzipFile, GzipFile
 from io import IOBase, BufferedReader, FileIO, TextIOWrapper
 from pathlib import Path
 import mmap
 from tempfile import mkstemp
-from typing import BinaryIO, Final, Literal, Iterable, Iterator, overload, Self, TextIO
+from typing import BinaryIO, Final, Literal, overload, Self, TextIO
 from sys import stdin, stdout
 
 from .diagnostic import Location, remark

@@ -1,14 +1,15 @@
 """Shared utilities."""
 
+from collections.abc import Iterator
 from datetime import datetime
 from enum import EnumMeta
 from pathlib import Path
 import re
-from typing import Annotated, Final, Iterator, Self
+from typing import Annotated, Final, Self
 
 from msgspec import Meta
 
-Instant = Annotated[datetime, Meta(tz=True)]
+type Instant = Annotated[datetime, Meta(tz=True)]
 """Represents an instant in time."""
 
 
@@ -27,16 +28,12 @@ def find_instances(root: Path, *, recursive: bool = True) -> Iterator[Path]:
 
     if (root / "server.properties").is_file():
         yield root
-        return
+    elif recursive:
+        for subdir in root.iterdir():
+            if not subdir.is_dir():
+                continue
 
-    if not recursive:
-        return
-
-    for subdir in root.iterdir():
-        if not subdir.is_dir():
-            continue
-
-        yield from find_instances(subdir, recursive=True)
+            yield from find_instances(subdir, recursive=True)
 
 
 def camel_case(id: str) -> str:

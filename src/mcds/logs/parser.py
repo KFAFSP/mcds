@@ -1,17 +1,18 @@
 """Parser for Minecraft server logfiles."""
 
+from collections.abc import Callable, Iterator
 from datetime import datetime, time
 from enum import StrEnum
 import re
-from typing import Callable, Final, Iterator
+from typing import Final
 
 from dateutil.parser import parse as dateutil_parse
 from msgspec import DecodeError
 from msgspec.json import Decoder
 
+from .model import LogEntry, LogLevel
 from mcds.cli.diagnostic import Note
 from mcds.cli.source import Parsed, ParseError, SourceText
-from .model import LogEntry, LogLevel
 
 _V1_PATTERN: Final = re.compile(
     r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) \[([^\]]+)\] (.*\n)"

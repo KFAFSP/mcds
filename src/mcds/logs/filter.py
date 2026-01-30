@@ -1,9 +1,9 @@
 """Compiles filter predicates for `LogEntry`s from common constraint specifications."""
 
 import ast
+from collections.abc import Callable
 from functools import reduce
 import re
-from typing import Callable
 
 from .model import LogEntry, LogLevelFilter
 from mcds.utils import Instant

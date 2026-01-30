@@ -8,12 +8,13 @@ The `wraps_entry_point` decorator can be used to create entry points for Typer t
 derive parameters from others, in a form of dynamic partial binding.
 """
 
+from collections.abc import Callable
 from inspect import Parameter, signature
-from typing import Annotated, Callable, Never, Protocol
+from typing import Annotated, Never, Protocol
 
 from typer import Option, Typer
 
-from mcds.cli.diagnostic import (
+from .diagnostic import (
     DIAGNOSTIC_LEVEL,
     DIAGNOSTIC_LEVEL_QUIET,
     ERROR_COUNT,
@@ -31,7 +32,7 @@ class EntryPointWrapper(Protocol):
 
 def wraps_entry_point(
     entry_point: Callable, *derived_params: str
-) -> Callable[[EntryPointWrapper], Callable]:
+) -> Callable[[EntryPointWrapper], EntryPointWrapper]:
     """Wraps a Typer entry point such that derived parameters can be provided.
 
     Args:
@@ -43,7 +44,7 @@ def wraps_entry_point(
         TypeError: Invalid parameters found in the wrapper function.
     """
 
-    def decorator(wrapper: EntryPointWrapper) -> Callable:
+    def decorator(wrapper: EntryPointWrapper) -> EntryPointWrapper:
         wrapper_sig = signature(wrapper)
         wrapped_sig = signature(entry_point)
 

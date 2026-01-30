@@ -2,9 +2,8 @@
 
 from typer import Typer
 
-from mcds.cli.main import run
-
-from mcds.logs.__main__ import app as logs_app
+from .cli.main import run
+from .logs.__main__ import app as logs_app
 
 app = Typer(
     short_help="Minecraft Server DataSet Utility.",
