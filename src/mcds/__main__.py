@@ -4,6 +4,7 @@ from typer import Typer
 
 from .cli.main import run
 from .logs.__main__ import app as logs_app
+from .replay.__main__ import app as replay_app
 
 app = Typer(
     short_help="Minecraft Server DataSet Utility.",
@@ -15,6 +16,7 @@ app = Typer(
     """,
 )
 app.add_typer(logs_app)
+app.add_typer(replay_app)
 
 
 def main():

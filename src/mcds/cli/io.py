@@ -297,6 +297,7 @@ class BinaryOutput(IOBase, BinaryIO):
             ValueError: `filename` is a `str`, but not a valid path.
             Exception: Whatever `io.open` and `io.GzipFile` might raise.
         """
+        ...
 
     @overload
     def __init__(self: Self, *, temporary: Literal[True], gzip: bool = False):
@@ -313,6 +314,7 @@ class BinaryOutput(IOBase, BinaryIO):
             Exception: Whatever `tempfile.mkstemp`, `io.open` and `gzip.GzipFile` might
                 raise.
         """
+        ...
 
     def __init__(
         self: Self,

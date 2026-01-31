@@ -162,7 +162,7 @@ def collect(
         # Use the current instant.
         local_time = datetime.now().astimezone()
 
-    with TextInput(source, encoding=encoding, errors="backslashreplace") as file:
+    with TextInput(source, encoding=encoding, errors="replace") as file:
         yield from parse_logfile(file, local_time=local_time, format=format)
 
 

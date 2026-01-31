@@ -1,0 +1,262 @@
+{
+  "death.attack": [
+    "(?P<victim>) was slain by (?P<attacker>)(?: using (?P<weapon>))?",
+    "attack"
+  ],
+  "death.attack.anvil": [
+    "(?P<victim>) was squashed by a falling anvil(?: while fighting (?P<attacker>))?",
+    "falling_anvil"
+  ],
+  "death.attack.arrow": [
+    "(?P<victim>) was shot by (?P<attacker>)(?: using (?P<weapon>))?",
+    "arrow"
+  ],
+  "death.attack.badRespawnPoint": [
+    "(?P<victim>) was killed by [Intentional Game Design]",
+    "bad_respawn"
+  ],
+  "death.attack.cactus": [
+    "(?P<victim>) was pricked to death",
+    "cactus"
+  ],
+  "death.attack.cactus.player": [
+    "(?P<victim>) walked into a cactus while trying to escape <attacker>",
+    "cactus"
+  ],
+  "death.attack.cramming": [
+    "(?P<victim>) was squished too much",
+    "cramming"
+  ],
+  "death.attack.cramming.player": [
+    "(?P<victim>) was squashed by (?P<attacker>)",
+    "cramming"
+  ],
+  "death.attack.dragonBreath": [
+    "(?P<victim>) was roasted in dragon's breath(?: by (?P<attacker>))?",
+    "dragon_breath"
+  ],
+  "death.attack.drown": [
+    "(?P<victim>) drowned(?: while trying to escape (?P<attacker>))?",
+    "drown"
+  ],
+  "death.attack.dryout": [
+    "(?P<victim>) died from dehydration(?: while trying to escape (?P<attacker>))?",
+    "dry_out"
+  ],
+  "death.attack.even_more_magic": [
+    "(?P<victim>) was killed by even more magic",
+    "generic"
+  ],
+  "death.attack.explosion": [
+    "(?P<victim>) blew up",
+    "explosion"
+  ],
+  "death.attack.explosion.player": [
+    "(?P<victim>) was blown up by (?P<attacker>)(?: using (?P<weapon>))?",
+    "explosion"
+  ],
+  "death.attack.fall": [
+    "(?P<victim>) hit the ground too hard(?: while trying to escape (?P<attacker>))?",
+    "fall"
+  ],
+  "death.attack.fallingBlock": [
+    "(?P<victim>) was squashed by a falling block(?: while fighting (?P<attacker>))?",
+    "falling_block"
+  ],
+  "death.attack.fallingStalactite": [
+    "(?P<victim>) was skewered by a falling stalactite(?: while fighting (?P<attacker>))?",
+    "falling_stalactite"
+  ],
+  "death.attack.fireball": [
+    "(?P<victim>) was fireballed by (?P<attacker>)(?: (?P<weapon>))?",
+    "fireball"
+  ],
+  "death.attack.fireworks": [
+    "(?P<victim>) went off with a bang(?: while fighting (?P<attacker>))?",
+    "fireworks"
+  ],
+  "death.attack.fireworks.item": [
+    "(?P<victim>) went off with a bang due to a firework fired from (?P<weapon>) by (?P<attacker>)",
+    "fireworks"
+  ],
+  "death.attack.flyIntoWall": [
+    "(?P<victim>) experienced kinetic energy(?: while trying to escape (?P<attacker>))?",
+    "fly_into_wall"
+  ],
+  "death.attack.freeze": [
+    "(?P<victim>) froze to death",
+    "freeze"
+  ],
+  "death.attack.freeze.player": [
+    "(?P<victim>) was frozen to death by (?P<attacker>)",
+    "freeze"
+  ],
+  "death.attack.generic": [
+    "(?P<victim>) died",
+    "generic"
+  ],
+  "death.attack.generic.player": [
+    "(?P<victim>) died because of (?P<attacker>)",
+    "generic"
+  ],
+  "death.attack.genericKill": [
+    "(?P<victim>) was killed",
+    "generic_kill"
+  ],
+  "death.attack.genericKill.player": [
+    "(?P<victim>) was killed while fighting (?P<attacker>)",
+    "generic_kill"
+  ],
+  "death.attack.hotFloor": [
+    "(?P<victim>) discovered the floor was lava",
+    "hot_floor"
+  ],
+  "death.attack.hotFloor.player": [
+    "(?P<victim>) walked into the danger zone due to (?P<attacker>)",
+    "hot_floor"
+  ],
+  "death.attack.inFire": [
+    "(?P<victim>) went up in flames",
+    "in_fire"
+  ],
+  "death.attack.inFire.player": [
+    "(?P<victim>) walked into fire while fighting (?P<attacker>)",
+    "in_fire"
+  ],
+  "death.attack.inWall": [
+    "(?P<victim>) suffocated in a wall(?: while fighting (?P<attacker>))?",
+    "in_wall"
+  ],
+  "death.attack.indirectMagic": [
+    "(?P<victim>) was killed by (?P<attacker>) using magic",
+    "indirect_magic"
+  ],
+  "death.attack.indirectMagic.item": [
+    "(?P<victim>) was killed by (?P<attacker>) using (?P<weapon>)",
+    "indirect_magic"
+  ],
+  "death.attack.lava": [
+    "(?P<victim>) tried to swim in lava(?: to escape (?P<attacker>))?",
+    "lava"
+  ],
+  "death.attack.lightningBolt": [
+    "(?P<victim>) was struck by lightning(?: while fighting (?P<attacker>))?",
+    "lightning_bolt"
+  ],
+  "death.attack.mace_smash": [
+    "(?P<victim>) was smashed by (?P<attacker>)(?: with (?P<weapon>))?",
+    "mace_smash"
+  ],
+  "death.attack.magic": [
+    "(?P<victim>) was killed by magic(?: while trying to escape (?P<attacker>))?",
+    "magic"
+  ],
+  "death.attack.onFire": [
+    "(?P<victim>) burned to death",
+    "on_fire"
+  ],
+  "death.attack.onFire.player": [
+    "(?P<victim>) was burned to a crisp while fighting <attacker>(?: wielding (?P<weapon>))?",
+    "on_fire"
+  ],
+  "death.attack.outOfWorld": [
+    "(?P<victim>) fell out of the world",
+    "out_of_world"
+  ],
+  "death.attack.outOfWorld.player": [
+    "(?P<victim>) didn't want to live in the same world as (?P<attacker>)",
+    "out_of_world"
+  ],
+  "death.attack.outsideBorder": [
+    "(?P<victim>) left the confines of this world(?: while fighting (?P<attacker>))?",
+    "outside_border"
+  ],
+  "death.attack.sonic_boom": [
+    "(?P<victim>) was obliterated by a sonically-charged shriek(?: while trying to escape (?P<attacker>) wielding (?P<weapon>))?",
+    "sonic_boom"
+  ],
+  "death.attack.spear": [
+    "(?P<victim>) was speared by (?P<attacker>)(?: using (?P<weapon>))?",
+    "spear"
+  ],
+  "death.attack.stalagmite": [
+    "(?P<victim>) was impaled on a stalagmite(?: while fighting (?P<attacker>))?",
+    "stalagmite"
+  ],
+  "death.attack.starve": [
+    "(?P<victim>) starved to death(?: while fighting (?P<attacker>))?",
+    "starve"
+  ],
+  "death.attack.sting": [
+    "(?P<victim>) was stung to death",
+    "sting"
+  ],
+  "death.attack.sting.item": [
+    "(?P<victim>) was stung to death by (?P<attacker>) using (?P<weapon>)",
+    "sting"
+  ],
+  "death.attack.sweetBerryBush": [
+    "(?P<victim>) was poked to death by a sweet berry bush(?: while trying to escape (?P<attacker>))?",
+    "sweet_berry_bush"
+  ],
+  "death.attack.thorns": [
+    "(?P<victim>) was killed while trying to hurt (?P<attacker>)",
+    "thorns"
+  ],
+  "death.attack.thorns.item": [
+    "(?P<victim>) was killed by (?P<weapon>) while trying to hurt (?P<attacker>)",
+    "thorns"
+  ],
+  "death.attack.thrown": [
+    "(?P<victim>) was pummeled by (?P<attacker>)(?: using (?P<weapon>))?",
+    "thrown"
+  ],
+  "death.attack.trident": [
+    "(?P<victim>) was impaled by (?P<attacker>)(?: using (?P<weapon>))?",
+    "trident"
+  ],
+  "death.attack.wither": [
+    "(?P<victim>) withered away(?: while fighting (?P<attacker>))?",
+    "wither"
+  ],
+  "death.attack.witherSkull": [
+    "(?P<victim>) was shot by a skull from (?P<attacker>)(?: using (?P<weapon>))?",
+    "wither_skull"
+  ],
+  "death.fell.accident.generic": [
+    "(?P<victim>) fell from a high place",
+    "fall"
+  ],
+  "death.fell.accident.ladder": [
+    "(?P<victim>) fell off a ladder",
+    "fall"
+  ],
+  "death.fell.accident.other_climbable": [
+    "(?P<victim>) fell while climbing",
+    "fall"
+  ],
+  "death.fell.accident.scaffolding": [
+    "(?P<victim>) fell off scaffolding",
+    "fall"
+  ],
+  "death.fell.accident.twisting_vines": [
+    "(?P<victim>) fell off some twisting vines",
+    "fall"
+  ],
+  "death.fell.accident.vines": [
+    "(?P<victim>) fell off some vines",
+    "fall"
+  ],
+  "death.fell.accident.water": [
+    "(?P<victim>) fell out of the water",
+    "fall"
+  ],
+  "death.fell.accident.weeping_vines": [
+    "(?P<victim>) fell off some weeping vines",
+    "fall"
+  ],
+  "death.fell.killer": [
+    "(?P<victim>) was doomed to fall(?: by (?P<attacker>)(?: using (?P<weapon>))?)?",
+    "fall"
+  ]
+}

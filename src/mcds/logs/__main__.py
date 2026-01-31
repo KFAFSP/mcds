@@ -62,7 +62,7 @@ def _main(
             "-o",
             allow_dash=True,
             metavar="OUTPUT",
-            help="Output file or directory, or '-' for stdout.",
+            help="Output file, or '-' for stdout.",
             rich_help_panel="In- and Output",
         ),
     ] = None,

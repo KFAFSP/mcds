@@ -96,7 +96,7 @@ def render_timestamp(ts: datetime | date | time) -> RenderResult:
     if isinstance(ts, datetime):
         yield Segment(" ")
 
-    if not isinstance(ts, date):
+    if isinstance(ts, (time, datetime)):
         yield Text(
             f"{ts.hour:02d}:{ts.minute:02d}:{ts.second:02d}",
             style="timestamp.time",

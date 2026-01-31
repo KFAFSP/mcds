@@ -42,6 +42,36 @@ THEME: Final = Theme(
         "logs.entry.DEBUG": "cyan",
         "logs.entry.TRACE": "grey70",
         "logs.system": "grey70 italic",
+        # Version.
+        "version": "italic",
+        "version.major": "bold italic",
+        "version.minor": "bold italic",
+        "version.patch": "italic grey70",
+        "version.build": "italic grey70",
+        # Networking.
+        "network.ip": "italic",
+        "network.port": "italic",
+        # Players.
+        "player.name": "bold white",
+        "player.uuid": "grey70 italic",
+        # World.
+        "world": "green italic",
+        # Damage.
+        "damage": "red",
+        "damage.type": "italic red",
+        "damage.weapon": "italic white",
+        # Events.
+        "event.discontinuity": "bold red",
+        "event.startup": "bold",
+        "event.shutdown": "bold",
+        "event.crahsed": "bold red",
+        "event.overloaded": "bold magenta",
+        "event.authenticated": "bold",
+        "event.connected": "bold",
+        "event.disconnect": "bold",
+        "event.disconnect.reason": "grey70",
+        "event.achievement": "italic blue",
+        "event.chat": "italic white",
     }
 )
 """Default rich theme for the application."""
